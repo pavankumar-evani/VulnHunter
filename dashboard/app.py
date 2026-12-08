@@ -6913,6 +6913,7 @@ app.include_router(mcp_api.build_router(
     posture=lambda findings: posture_engine.assess(findings=findings, now=datetime.datetime.now(datetime.timezone.utc))))  # read-only MCP endpoint; see dashboard/mcp_api.py
 app.include_router(hunt_knowledge_api.build_router(load_findings=lambda: dashboard_data.load_live_queue(), enforce_ai_limit=lambda actor: _enforce_ai_usage_limit(actor),
                                                    run_ai_call=lambda prompt, route, actor, governance: _run_ai_call_and_record_usage(prompt, route, actor, governance)))  # the hunting knowledge base: docs/HUNT_KNOWLEDGE.md
+app.include_router(__import__("onboarding_api").build_router())  # first-run checklist for Home; see dashboard/onboarding_api.py
 app.include_router(__import__("simulation_api").build_router())  # demonstration data through the real connector code; see dashboard/simulation_api.py
 
 
