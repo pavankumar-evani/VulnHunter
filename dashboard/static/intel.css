@@ -200,3 +200,9 @@
   .in-panel { padding: 10px 12px; } .in-bar { grid-template-columns: minmax(60px, 40%) 1fr auto; }
   .in-composer { position: static; }
 }
+
+/* A segmented control wider than its page scrolls inside itself (soc.css sets overflow-x:auto and then overflow:hidden, which clips it). */
+.in-page .sx-seg { overflow-x: auto; overflow-y: hidden; }
+.in-count { margin: 8px 0; }
+.in-count strong { font-size: 1.4rem; margin-right: 6px; }
+@media (max-width: 520px) { .in-rail { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; } .in-rail a { flex: 0 0 auto; white-space: nowrap; } }

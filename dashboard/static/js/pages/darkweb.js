@@ -6,7 +6,7 @@ import { chip, severityChip, toast, emptyState, onCleanup, dataAgeBadge, mountDa
 import { liveBadge, segmented, onSeg } from "../sxKit.js";
 import { kpiStrip, pageHead, pageActions, autoRefresh, replaceSearch, skeletonPage, tabBar, wireTabBar } from "../mxKit.js";
 import { hitSummary, sourceHealth, splitLines } from "../intelLogic.js";
-import { resetHost, failState, confirmBox, askText, healthDot, healthStrip, pageKeys } from "../intelKit.js";
+import { resetHost, failState, confirmBox, askText, healthDot, healthStrip, pageKeys, plainMessage } from "../intelKit.js";
 
 export const title = "Dark Web Watch";
 
@@ -82,7 +82,7 @@ export async function render(container) {
     body().querySelectorAll("[data-run]").forEach((b) => b.addEventListener("click", () => run(async () => {
       let r = await api.darkwebRun(b.dataset.run, { confirm: false });
       if (r.preview_only) {
-        const ok = await confirmBox({ title: `Run ${b.dataset.name} now`, confirmLabel: "Run now", body: `<p>${e(r.message)}</p>${(r.domains_that_would_be_sent || []).length ? `<p>Only these domains would be sent:</p><pre>${e(r.domains_that_would_be_sent.join("\n"))}</pre>` : ""}` });
+        const ok = await confirmBox({ title: `Run ${b.dataset.name} now`, confirmLabel: "Run now", body: `<p>${e(plainMessage(r.message))}</p>${(r.domains_that_would_be_sent || []).length ? `<p>Only these domains would be sent:</p><pre>${e(r.domains_that_would_be_sent.join("\n"))}</pre>` : ""}` });
         if (!ok) return null; r = await api.darkwebRun(b.dataset.run, { confirm: true });
       }
       return r;

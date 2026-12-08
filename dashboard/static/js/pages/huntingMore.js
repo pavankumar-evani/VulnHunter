@@ -7,7 +7,7 @@ import { chip, severityChip, toast, emptyState, onCleanup, openDrawer, debounce,
 import { tabBar, wireTabBar, kpiStrip, meter, copyButton, wireCopy } from "../mxKit.js";
 import { fmtWhen, relTime, copyText, segmented, onSeg } from "../sxKit.js";
 import { fmtPct, tierBoard, usecaseBoard, coverageBar, whyMatters, indicatorCount, relevanceBand, USECASE_STAGES } from "../intelLogic.js";
-import { failState, confirmBox, askText, barRow, resetHost } from "../intelKit.js";
+import { failState, confirmBox, askText, barRow, resetHost, plainMessage } from "../intelKit.js";
 
 const e = escapeHtml;
 const TABS = [["overview", "Overview"], ["alerts", "Alert triage"], ["intel", "Threat intel"], ["proposals", "Proposed hunts"], ["hunts", "Hunts"], ["detections", "Detection engineering"], ["usecases", "Use cases"], ["ai", "Model helpers"]];
@@ -118,7 +118,7 @@ export async function render(container, { tab: initialTab = "alerts" } = {}) {
       const b = { earliest: $("#ra-earliest").value, justification: $("#ra-why").value };
       try {
         const pre = await api.huntingRunAll(h.id, b);
-        if (!(await confirmBox({ title: "Run all leads", confirmLabel: "Run them", body: `<p>${e(pre.message)}</p><pre>${e(pre.leads.map((l) => l.name).join("\n") || "none to run")}</pre>${pre.not_run_because_of_the_cap ? `<p class="ui-muted">${pre.not_run_because_of_the_cap} more are held back by the per-run cap of ${pre.cap}.</p>` : ""}` }))) return;
+        if (!(await confirmBox({ title: "Run all leads", confirmLabel: "Run them", body: `<p>${e(plainMessage(pre.message))}</p><pre>${e(pre.leads.map((l) => l.name).join("\n") || "none to run")}</pre>${pre.not_run_because_of_the_cap ? `<p class="ui-muted">${pre.not_run_because_of_the_cap} more are held back by the per-run cap of ${pre.cap}.</p>` : ""}` }))) return;
         const done = await api.huntingRunAll(h.id, { ...b, confirm: true });
         toast(`Ran ${done.ran} lead(s); ${done.failed} failed.`, { tone: done.failed ? "bad" : "good" }); await show();
       } catch (er) { toast(er.message, { tone: "bad" }); }
@@ -189,7 +189,7 @@ export async function render(container, { tab: initialTab = "alerts" } = {}) {
     if (ask) ask.addEventListener("click", async () => {
       const b = { kind: $("#fu-kind").value, value: $("#fu-value").value, siem: $("#fu-siem").checked };
       try {
-        if (b.siem) { const pre = await api.socFollowUp(a.id, b); if (!(await confirmBox({ title: "Search the SIEM", confirmLabel: "Search", body: `<p>${e(pre.message)}</p><p class="ui-muted">Connection: ${e(pre.siem_connection)}. Read only.</p>` }))) return; b.confirm = true; }
+        if (b.siem) { const pre = await api.socFollowUp(a.id, b); if (!(await confirmBox({ title: "Search the SIEM", confirmLabel: "Search", body: `<p>${e(plainMessage(pre.message))}</p><p class="ui-muted">Connection: ${e(pre.siem_connection)}. Read only.</p>` }))) return; b.confirm = true; }
         await api.socFollowUp(a.id, b); toast("Added to the report.", { tone: "good" }); await show();
       } catch (er) { toast(er.message, { tone: "bad" }); }
     });
@@ -280,7 +280,7 @@ export async function render(container, { tab: initialTab = "alerts" } = {}) {
       ev.preventDefault(); const out = $(outSel);
       try {
         const pre = await preview(ev.target);
-        out.innerHTML = `<h4>Prompt preview</h4><p class="in-note">${e(pre.message || "")}</p><pre class="in-pre in-ai-prompt">${e(pre.prompt)}</pre><button type="button" class="ui-btn" id="${outSel.slice(1)}-go">Ask the model (spends usage)</button>`;
+        out.innerHTML = `<h4>Prompt preview</h4><p class="in-note">${e(plainMessage(pre.message || ""))}</p><pre class="in-pre in-ai-prompt">${e(pre.prompt)}</pre><button type="button" class="ui-btn" id="${outSel.slice(1)}-go">Ask the model (spends usage)</button>`;
         out.querySelector("button").addEventListener("click", async () => {
           if (!(await confirmBox({ title: "Call the model", confirmLabel: "Ask the model", danger: true, body: "<p>This spends real API usage against your plan and is counted in AI usage. The preview above is exactly what is sent.</p>" }))) return;
           out.querySelector("button").disabled = true;

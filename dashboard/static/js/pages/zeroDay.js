@@ -6,7 +6,7 @@ import { chip, toast, emptyState, onCleanup, dataAgeBadge, mountDataAge, tipAttr
 import { liveBadge, segmented, onSeg, fmtWhen } from "../sxKit.js";
 import { kpiStrip, pageHead, pageActions, autoRefresh, replaceSearch, skeletonPage, stackedBar } from "../mxKit.js";
 import { zeroDayWindow, dueState, ageState, buildFeed } from "../intelLogic.js";
-import { resetHost, failState, confirmBox, healthDot, barRow, pageKeys } from "../intelKit.js";
+import { resetHost, failState, confirmBox, healthDot, barRow, pageKeys, plainMessage } from "../intelKit.js";
 
 export const title = "Zero-day Watch";
 
@@ -85,7 +85,7 @@ export async function render(container) {
     $("#cvd-fetch").addEventListener("click", async () => {
       try {
         const pre = await api.cvdFetch({ confirm: false });
-        if (!(await confirmBox({ title: "Fetch the disclosure feed", confirmLabel: "Fetch now", body: `<p>${e(pre.message)}</p><p class="ui-muted">Read only. Nothing about your estate is sent.</p>` }))) return;
+        if (!(await confirmBox({ title: "Fetch the disclosure feed", confirmLabel: "Fetch now", body: `<p>${e(plainMessage(pre.message))}</p><p class="ui-muted">Read only. Nothing about your estate is sent.</p>` }))) return;
         msg.textContent = "Fetching...";
         const res = await api.cvdFetch({ confirm: true });
         msg.textContent = `${res.fetched} fetched, ${res.new} new, ${res.updated} updated.`; toast("Disclosure feed fetched.", { tone: "good" });

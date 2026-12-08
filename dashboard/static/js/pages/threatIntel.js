@@ -19,8 +19,8 @@ import { kpiTile, chip, severityChip, emptyState, onCleanup, openDrawer, toast, 
 import { modal, modalOpen, liveBadge, segmented, onSeg, relTime, fmtWhen } from "../sxKit.js";
 import { selectableTable, kpiStrip, tabBar, wireTabBar, pageActions, replaceSearch, autoRefresh, skeletonPage, popover, pageHead } from "../mxKit.js";
 import { sortRows } from "../tableMath.js";
-import { buildFeed, filterFeed, feedCounts, feedKindLabel, whyMatters, techniqueHeat, actorMentions, relevanceBand, pivotLinks, classifyToken, indicatorCount, ageState } from "../intelLogic.js";
-import { resetHost, barRow, heatStrip, healthStrip, ageLine, mountAges, failState, pageKeys, confirmBox } from "../intelKit.js";
+import { buildFeed, filterFeed, sortFeed, mergeActors, techniqueOverlap, feedCounts, feedKindLabel, whyMatters, techniqueHeat, actorMentions, relevanceBand, pivotLinks, classifyToken, indicatorCount, ageState } from "../intelLogic.js";
+import { resetHost, barRow, heatStrip, healthStrip, ageLine, mountAges, failState, pageKeys, confirmBox, plainMessage } from "../intelKit.js";
 
 export const title = "Threat Intel";
 
@@ -37,9 +37,9 @@ export async function render(container) {
   onCleanup(() => { alive = false; });
   const qs = new URLSearchParams(window.location.search);
   const S = { tab: TABS.some(([k]) => k === qs.get("tab")) ? qs.get("tab") : "feed", kinds: new Set((qs.get("kinds") || "").split(",").filter((k) => KINDS.some(([x]) => x === k))), q: qs.get("q") || "", min: Number(qs.get("min")) || 0,
-    technique: (qs.get("technique") || "").toUpperCase(), cve: qs.get("cve") || "", shown: 40, industry: "all", mode: "idle", known: new Set(), sort: { key: "priority", dir: "desc" }, table: null };
+    technique: (qs.get("technique") || "").toUpperCase(), cve: qs.get("cve") || "", order: qs.get("order") === "relevance" ? "relevance" : "newest", shown: 40, industry: "all", mode: "idle", known: new Set(), sort: { key: "priority", dir: "desc" }, table: null };
   const D = { queue: null, plan: null, assets: null, fresh: null, reports: null, zero: null, cvd: null, sources: null, know: null, loadedAt: null, errors: [] };
-  const url = () => { const p = new URLSearchParams(); if (S.tab !== "feed") p.set("tab", S.tab); if (S.kinds.size) p.set("kinds", [...S.kinds].join(",")); if (S.q) p.set("q", S.q); if (S.min) p.set("min", String(S.min)); if (S.technique) p.set("technique", S.technique); if (S.cve) p.set("cve", S.cve); replaceSearch(p.toString() ? `?${p}` : ""); };
+  const url = () => { const p = new URLSearchParams(); if (S.tab !== "feed") p.set("tab", S.tab); if (S.kinds.size) p.set("kinds", [...S.kinds].join(",")); if (S.q) p.set("q", S.q); if (S.min) p.set("min", String(S.min)); if (S.technique) p.set("technique", S.technique); if (S.cve) p.set("cve", S.cve); if (S.order !== "newest") p.set("order", S.order); replaceSearch(p.toString() ? `?${p}` : ""); };
 
   container.innerHTML = `<div class="sx-page mx-page in-page">${pageHead({ title: "Threat intelligence", sub: NOTE, rightHtml: '<span id="ti-live"></span><span id="ti-age"></span><button type="button" class="ui-btn ui-btn-ghost" id="ti-analyse">Analyse a report</button><button type="button" class="ui-btn" id="ti-refresh">Refresh KEV and EPSS</button>' })}
     <div id="ti-tenant"></div><div id="ti-kpis" class="sx-kpis mx-kpis" hidden></div><div id="ti-tabs" class="in-tabbar"></div><div id="ti-body">${skeletonPage(4)}</div></div>`;
@@ -67,6 +67,7 @@ export async function render(container) {
     D.kevFindings = D.findings.filter((f) => f.kev && f.kev.listed);
     D.groups = correlateFindings(D.findings);
     D.reportList = (D.reports && D.reports.reports) || [];
+    const sig = D.reportList.map((r) => r.id).join(","); if (sig !== D.sig) { D.sig = sig; D.actorIds = null; }   // names are looked up again only when the reports change
     const kev30 = [...D.kevFindings].sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 30);
     D.feed = buildFeed({ reports: D.reportList, zeroDays: (D.zero && D.zero.items) || [], cvd: ((D.cvd && D.cvd.matches) || []), kev: kev30 });
     D.catalog = !!(D.know && D.know.catalog && D.know.catalog.available);
@@ -123,6 +124,8 @@ export async function render(container) {
     if (hb) hb.addEventListener("click", async () => { hb.disabled = true; try { await api.huntingIntelHunt(r.id); toast("Hunt started.", { tone: "good", href: "/hunting?tab=hunts" }); d.close(); await refresh(true); } catch (er) { toast(er.message, { tone: "bad" }); hb.disabled = false; } });
   }
 
+  const estateTagged = () => { const t = new Set(); for (const f of D.findings) for (const x of f.attack_techniques || []) { const id = typeof x === "string" ? x : x && (x.technique_id || x.id); if (id) t.add(String(id).toUpperCase()); } return t; };
+  const reportTechniques = () => new Set(D.reportList.flatMap((r) => (r.extracted && r.extracted.techniques) || []).map((t) => String(t).toUpperCase()));
   async function catalogDrawer(kind, id, label) {
     const d = openDrawer({ title: label, width: 580, html: '<div class="ui-skel ui-skel-card"></div>' });
     try {
@@ -137,7 +140,9 @@ export async function render(container) {
           <p class="ui-muted"><a href="${e(g.url)}" target="_blank" rel="noopener noreferrer">MITRE ATT&amp;CK page</a>. Source: the catalog installed in this deployment, which is a snapshot of MITRE's public data.</p></div>`;
       } else {
         const r = await api.huntKnowledgeSoftwareItem(id); const s = r.software;
+        const ov = techniqueOverlap((s.technique_details || []).map((t) => t.id).concat(s.techniques || []), estateTagged(), reportTechniques());
         d.body.innerHTML = `<div class="in-page"><div class="in-badge-row">${chip(s.type || "software")}${(s.platforms || []).map((p) => chip(p)).join("")}</div><p>${e((s.description || "").slice(0, 600))}</p>
+          <div class="in-callout${ov.taggedHits.length ? " warn" : ""}"><strong>Why this matters to you.</strong> ${ov.taggedHits.length ? `It uses ${ov.taggedHits.length} technique(s) tagged on your findings: ${[...new Set(ov.taggedHits)].slice(0, 8).map(tokenButton).join(" ")}. ` : "None of its techniques are tagged on your findings. "}${ov.reportedHits.length ? `${[...new Set(ov.reportedHits)].length} of them are named in your reports. ` : "None are named in your reports. "}<span class="ui-muted">Technique overlap is a cross-reference, not a sign this software is present.</span></div>
           <h3>Groups documented using it (${(s.groups || []).length})</h3><div class="in-chips">${(s.groups || []).map((g) => `<button type="button" class="in-tok" data-grp="${e(g.id)}" data-label="${e(g.name)}">${e(g.name)}</button>`).join("") || '<span class="ui-muted">None recorded.</span>'}</div>
           <h3>Techniques (${(s.technique_details || []).length})</h3><div class="in-chips">${(s.technique_details || []).slice(0, 40).map((t) => `<a class="in-tok" href="/hunting?technique=${encodeURIComponent(t.id)}" data-link ${tipAttr(t.name || t.id)}>${e(t.id)}</a>`).join("")}</div>
           <p class="ui-muted"><a href="${e(s.url)}" target="_blank" rel="noopener noreferrer">MITRE ATT&amp;CK page</a></p></div>`;
@@ -155,7 +160,7 @@ export async function render(container) {
   function feed() {
     const items = D.feed; const counts = feedCounts(items); const heat = techniqueHeat(D.reportList, { limit: 14 });
     const draw = () => {
-      const list = filterFeed(items, { kinds: [...S.kinds], q: S.q, minScore: S.min, technique: S.technique, cve: S.cve });
+      const list = sortFeed(filterFeed(items, { kinds: [...S.kinds], q: S.q, minScore: S.min, technique: S.technique, cve: S.cve }), S.order);
       const host = $("#ti-list");
       const fresh = list.slice(0, S.shown);
       host.innerHTML = fresh.length ? `<ol class="in-feed" aria-label="Intelligence feed">${fresh.map((i) => {
@@ -174,6 +179,7 @@ export async function render(container) {
     body().innerHTML = `<div class="in-cols in-cols-2"><div class="in-page">
         <div class="in-toolbar" role="search" aria-label="Filter the feed"><input type="search" class="sx-field" id="ti-q" placeholder="Search title, CVE, technique, source" value="${e(S.q)}" aria-label="Search the feed">
           <select class="sx-field" id="ti-min" aria-label="Minimum relevance"><option value="0">Any relevance</option><option value="40"${S.min === 40 ? " selected" : ""}>Medium and up</option><option value="70"${S.min === 70 ? " selected" : ""}>High only</option></select>
+          <select class="sx-field" id="ti-order" aria-label="Order"><option value="newest">Newest first</option><option value="relevance"${S.order === "relevance" ? " selected" : ""}>Most relevant first</option></select>
           <span class="ui-muted mx-count" id="ti-count" role="status" aria-live="polite"></span></div>
         ${segmented("Kind", [{ id: "", label: "All", count: counts.all }, ...KINDS.map(([id, label]) => ({ id, label, count: counts[id] || 0 }))], S.kinds.size === 1 ? [...S.kinds][0] : "")}
         <div class="mx-chips">${S.technique ? `<button type="button" class="mx-fchip" data-clear="technique">Technique ${e(S.technique)} &times;</button>` : ""}${S.cve ? `<button type="button" class="mx-fchip" data-clear="cve">${e(S.cve)} &times;</button>` : ""}</div>
@@ -185,6 +191,7 @@ export async function render(container) {
     draw();
     $("#ti-q").addEventListener("input", debounce((ev) => { S.q = ev.target.value; S.shown = 40; url(); draw(); }, 180));
     $("#ti-min").addEventListener("change", (ev) => { S.min = Number(ev.target.value); S.shown = 40; url(); draw(); });
+    $("#ti-order").addEventListener("change", (ev) => { S.order = ev.target.value; S.shown = 40; url(); draw(); });
     onSeg(body(), (id, group) => { if (group.getAttribute("aria-label") !== "Kind") return; S.kinds = id ? new Set([id]) : new Set(); S.shown = 40; group.querySelectorAll("[data-seg]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.seg === id))); url(); draw(); });
     body().addEventListener("click", (ev) => {
       const c = ev.target.closest("[data-clear]"); if (c) { S[c.dataset.clear] = ""; show(); return; }
@@ -196,14 +203,22 @@ export async function render(container) {
   }
 
   // ------------------------------------------------------------------ actors and software
+  // Look each named actor up in the catalog once (by name or alias) so two names for one group become one card. A name the catalog does not know stays as it is.
+  async function resolveActors() {
+    D.actorIds = new Map();
+    const names = actorMentions(D.reportList).map((a) => a.name);
+    await Promise.all(names.map(async (n) => { try { const r = await api.huntKnowledgeSearch(n, "group", 3); const hit = (r.results || [])[0]; if (hit) D.actorIds.set(n.toLowerCase(), hit.id); } catch { /* leave it unresolved */ } }));
+    if (alive && S.tab === "actors") actors();
+  }
   function actors() {
     resetHost($("#ti-body"));
-    const named = actorMentions(D.reportList);
+    const named = mergeActors(actorMentions(D.reportList), D.actorIds || new Map());
+    if (D.catalog && !D.actorIds && named.length) resolveActors();
     const groups = S.industry === "all" ? D.groups : D.groups.filter((g) => (g.targetIndustries || []).includes(S.industry));
     body().innerHTML = `<div class="in-page"><div class="in-callout${D.catalog ? "" : " warn"}">${D.catalog ? "The ATT&CK catalog is installed, so an actor named in a report opens its documented techniques, software and relevance to you." : "The ATT&CK catalog is not installed in this deployment (run scripts/build_hunt_knowledge.py), so names below are shown without their catalog entry."}
         Actor names are matched by name or alias, not attributed.</div>
       <h3>Named in your reports (${named.length})</h3>
-      ${named.length ? `<div class="in-cards">${named.map((a) => `<button type="button" class="in-card in-click" data-actor="${e(a.name)}"><h4>${e(a.name)}</h4><p>Named in ${a.reports.length} report${a.reports.length === 1 ? "" : "s"}, top relevance ${a.maxRelevance}.</p>
+      ${named.length ? `<div class="in-cards">${named.map((a) => `<button type="button" class="in-card in-click" data-actor="${e(a.name)}"${a.id ? ` data-gid="${e(a.id)}"` : ""}><h4>${e(a.name)}</h4>${a.aliases.length ? `<span class="ui-muted">also named ${e(a.aliases.join(", "))} in your reports</span>` : ""}<p>Named in ${a.reports.length} report${a.reports.length === 1 ? "" : "s"}, top relevance ${a.maxRelevance}.</p>
         <div class="in-chips">${a.techniques.slice(0, 6).map((t) => `<span class="in-tok">${e(t)}</span>`).join("")}</div><div class="in-card-foot">${D.catalog ? '<span class="ui-muted">Open the catalog entry</span>' : ""}</div></button>`).join("")}</div>`
         : emptyState({ title: "No actor is named in your reports", body: "Reports that name groups such as APT29 or FIN7 land here, joined to the catalog. Add a report source or analyse a report.", actionLabel: "Report sources", actionHref: "/threat-intel?tab=sources", iconName: "users" })}
       <h3>Software and malware families</h3>
@@ -221,6 +236,7 @@ export async function render(container) {
       if (g) { const grp = D.groups.find((x) => x.name === g.dataset.group); if (grp) openGroupDetail(grp, D.findings, D.owners, D.teams, D.planById); return; }
       if (!a) return;
       if (!D.catalog) { toast("The ATT&CK catalog is not installed in this deployment.", { tone: "warn" }); return; }
+      if (a.dataset.gid) { catalogDrawer("group", a.dataset.gid, a.dataset.actor); return; }
       try { const r = await api.huntKnowledgeSearch(a.dataset.actor, "group", 3); const hit = (r.results || [])[0]; if (hit) catalogDrawer("group", hit.id, hit.name); else toast(`${a.dataset.actor} is not in the catalog under that name or an alias.`, { tone: "warn" }); } catch (er) { toast(er.message, { tone: "bad" }); }
     });
     $("#ti-ind").addEventListener("change", (ev) => { S.industry = ev.target.value; actors(); });
@@ -298,7 +314,7 @@ export async function render(container) {
   async function refreshIntel() {
     try {
       const pre = await api.threatIntelRefreshNow(false);
-      const ok = await confirmBox({ title: "Refresh CISA KEV and FIRST.org EPSS", confirmLabel: "Refresh now", description: "Two free public API calls. No Claude usage is spent.", body: `<p>${e(pre.message)}</p><p class="ui-muted">This updates the findings file in place: it only adds KEV and EPSS data to CVEs already there.</p>` });
+      const ok = await confirmBox({ title: "Refresh CISA KEV and FIRST.org EPSS", confirmLabel: "Refresh now", description: "Two free public API calls. No Claude usage is spent.", body: `<p>${e(plainMessage(pre.message))}</p><p class="ui-muted">This updates the findings file in place: it only adds KEV and EPSS data to CVEs already there.</p>` });
       if (!ok) return;
       const r = await api.threatIntelRefreshNow(true);
       flash(r.message, "success"); await refresh(true);

@@ -81,6 +81,7 @@ export async function render(container) {
     picker("#gx-find", "#gx-find-list", "find", (id) => { if (view && view.select) view.select(id, { center: true }); });
     picker("#gx-from", "#gx-from-list", "from"); picker("#gx-to", "#gx-to-list", "to");
     const gv = (name) => host.querySelector(`[data-gv="${name}"]`);
+    const own = gv("search"); if (own) own.hidden = true;   // the explorer's node finder (with its list) replaces the view's plain search box
     const fire = (el, type) => el && el.dispatchEvent(new Event(type, { bubbles: true }));
     const state = { choke: false, spof: false, cluster: false };
     box.querySelectorAll("[data-ov]").forEach((b) => b.addEventListener("click", () => {
@@ -96,6 +97,7 @@ export async function render(container) {
     $("#gx-route").addEventListener("click", () => {
       const out = $("#gx-route-out");
       if (!ids.from || !ids.to) { out.textContent = "Pick both ends from the lists."; return; }
+      if (ids.from === ids.to) { out.textContent = "Pick two different nodes."; return; }
       const path = findPath(graph, ids.from, ids.to);
       if (!path) { out.textContent = `No route between ${labelOf(ids.from)} and ${labelOf(ids.to)}: they are in separate clusters.`; if (view && view.setHighlight) view.setHighlight([]); return; }
       if (view && view.setHighlight) view.setHighlight([pathHighlight(path)]);

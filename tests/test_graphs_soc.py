@@ -64,6 +64,17 @@ class SocGraphTests(unittest.TestCase):
         sev = {n["id"]: n["sev"] for n in g["nodes"]}
         self.assertEqual(sev[f"alert:{a2['id']}"], "critical")
 
+    def test_techniques_stored_as_id_and_name_objects_draw_as_the_id(self):
+        # An investigation can store a case's techniques as {"ID": ..., "NAME": ...}; the node must be named for the id, never for the dict.
+        a1, _ = store.receive_alert(alert("a1", "web-01.corp.test"), self.e)
+        cases.open_case({"title": "Objects", "severity": "High", "techniques": [{"ID": "T1059.001", "NAME": "PowerShell"}, {"id": "t1068"}], "alert_ids": [a1["id"]]}, "pat.owner@corp.test", self.e)
+        store.create_hunt({"title": "H", "hypothesis": "x", "techniques": ["T1059.001"], "assets": []}, "pat.owner@corp.test", self.e)
+        g = soc_graph.build(self.e)
+        ids = {n["id"] for n in g["nodes"]}
+        self.assertIn("technique:T1059.001", ids)
+        self.assertIn("technique:T1068", ids)
+        self.assertFalse(any("{" in n["id"] or "{" in n["label"] for n in g["nodes"]))
+
     def test_shared_entity_links_two_alerts(self):
         a1, a2, _c, _h = self.seed()
         g = soc_graph.build(self.e)

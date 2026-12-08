@@ -102,7 +102,7 @@ export function actorMentions(reports) {
 // Items: { kind: report|zero-day|cvd|kev, id, key, title, ts (ms or null), score (0..100 or null), tone, cves, techniques, source, detail, href }
 const KIND_LABEL = { report: "Report", "zero-day": "Zero-day match", cvd: "Disclosure", kev: "Known exploited" };
 export const feedKindLabel = (k) => KIND_LABEL[k] || k;
-const ts = (v) => { const t = Date.parse(v); return Number.isFinite(t) ? t : null; };
+const ts = (v) => { const t = typeof v === "number" ? v : Date.parse(v); return Number.isFinite(t) ? t : null; };
 
 export function buildFeed({ reports = [], zeroDays = [], cvd = [], kev = [] } = {}) {
   const out = [];
@@ -123,6 +123,41 @@ export function buildFeed({ reports = [], zeroDays = [], cvd = [], kev = [] } = 
       cves: f.cve ? [f.cve] : [], techniques: arr(f.attack_techniques).map((t) => (typeof t === "string" ? t : t && (t.technique_id || t.id))).filter(Boolean), source: "Your queue", detail: `${f.priority || ""} priority, KEV-listed finding ${f.id}`, href: `/queue?highlight=${encodeURIComponent(f.id)}` });
   }
   return out.sort((a, b) => (b.ts ?? -1) - (a.ts ?? -1) || (b.score ?? -1) - (a.score ?? -1) || a.key.localeCompare(b.key));
+}
+
+// The feed in the order a person asks for: the timeline (newest first) or the most relevant to this estate first. Items with no date or no score go last.
+export function sortFeed(items, by = "newest") {
+  const a = arr(items).slice();
+  const byTs = (x, y) => (y.ts ?? -1) - (x.ts ?? -1); const byScore = (x, y) => (y.score ?? -1) - (x.score ?? -1);
+  return a.sort(by === "relevance" ? (x, y) => byScore(x, y) || byTs(x, y) || x.key.localeCompare(y.key) : (x, y) => byTs(x, y) || byScore(x, y) || x.key.localeCompare(y.key));
+}
+
+// Actor names in reports often include aliases of one group (APT29 and Cozy Bear). idByName maps a lower-case name to a catalog group id when the catalog knows it;
+// names sharing an id become one entry that lists the other names it was seen under. A name the catalog does not know stays on its own: nothing is merged on a guess.
+export function mergeActors(mentions, idByName = new Map()) {
+  const by = new Map();
+  for (const m of arr(mentions)) {
+    const id = idByName.get(lc(m.name)) || null;
+    const key = id ? `id:${id}` : `name:${lc(m.name)}`;
+    const cur = by.get(key);
+    if (!cur) { by.set(key, { name: m.name, id, aliases: [], reports: [...m.reports], techniques: [...m.techniques], maxRelevance: m.maxRelevance }); continue; }
+    cur.aliases.push(m.name);
+    for (const r of m.reports) if (!cur.reports.includes(r)) cur.reports.push(r);
+    cur.techniques = [...new Set([...cur.techniques, ...m.techniques])].sort();
+    cur.maxRelevance = Math.max(cur.maxRelevance, m.maxRelevance);
+  }
+  return [...by.values()].sort((a, b) => b.reports.length - a.reports.length || a.name.localeCompare(b.name));
+}
+
+// How a catalog entry (a group or a piece of software) relates to this estate: which of its techniques your findings are tagged with and which your reports name.
+// Parent techniques count for their sub-techniques and the reverse. This is overlap, never attribution.
+export function techniqueOverlap(entryTechniques, tagged, reported) {
+  const norm = (t) => String(t).toUpperCase();
+  const has = (set, id) => set.has(id) || set.has(id.split(".")[0]) || [...set].some((x) => x.split(".")[0] === id);
+  const ids = arr(entryTechniques).map(norm);
+  const T = new Set(arr([...(tagged || [])]).map(norm)); const R = new Set(arr([...(reported || [])]).map(norm));
+  const taggedHits = ids.filter((id) => has(T, id)); const reportedHits = ids.filter((id) => has(R, id));
+  return { taggedHits, reportedHits, any: taggedHits.length > 0 || reportedHits.length > 0 };
 }
 
 export function filterFeed(items, { kinds = [], q = "", minScore = 0, technique = "", cve = "" } = {}) {
@@ -199,7 +234,7 @@ export function modelCards({ anomalies, clusters }) {
   const cl = arr(c.clusters);
   return [
     { id: "anomaly", name: "Asset anomaly detection", method: "IsolationForest, one model per asset type", unit: "assets", n: num(a.total_assets) || 0, output: `${flagged} flagged`, conf: sampleConfidence(a.total_assets),
-      limits: "Unsupervised: flags statistical outliers against peers of the same type. An outlier is not necessarily a problem, and a normal asset is not necessarily safe." },
+      limits: "Unsupervised: flags statistical outliers against peers of the same type. The model is set to flag about 5% of each type by design, so the count says which assets are the most unusual, not how many have a problem. An outlier is not necessarily a problem, and a normal asset is not necessarily safe." },
     { id: "cluster", name: "Finding risk archetypes", method: "KMeans over severity, CVSS, EPSS, KEV and type", unit: "findings", n: num(c.total_findings) || 0, output: `${cl.length} cluster${cl.length === 1 ? "" : "s"}`, conf: sampleConfidence(c.total_findings),
       limits: "The clusters are described from their members; the number of clusters is a modelling choice, not a fact about your estate." },
     { id: "similar", name: "Similar findings", method: "TF-IDF with cosine similarity", unit: "findings", n: num(c.total_findings) || 0, output: "on every finding", conf: sampleConfidence(c.total_findings),
@@ -280,7 +315,7 @@ export function playbookSummary(p, catalog) {
 export function filterRuns(runs, { status = "", playbook = "", dry = "", q = "" } = {}) {
   const needle = lc(q).trim();
   return arr(runs).filter((r) => (!status || r.status === status) && (!playbook || String(r.playbook_id) === String(playbook) || r.playbook_name === playbook) && (dry === "" || (dry === "dry" ? !!r.dry_run : !r.dry_run))
-    && (!needle || lc(`${r.playbook_name} ${r.started_by} #${r.id} ${r.alert_id}`).includes(needle)));
+    && (!needle || lc(`${r.playbook_name} ${r.started_by} #${r.id} #${r.alert_id} ${r.alert_id}`).includes(needle)));
 }
 export function runStats(runs) {
   const c = { total: 0, completed: 0, failed: 0, waiting: 0, running: 0, dry: 0 };
@@ -391,13 +426,20 @@ export function queryChips(query) {
   const q = query || {};
   const chips = [];
   if (q.intent) chips.push({ key: "intent", label: "Intent", value: String(q.intent) });
-  for (const [k, v] of Object.entries(q)) {
-    if (k === "intent" || v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length)) continue;
-    if (v && typeof v === "object" && !Array.isArray(v)) { for (const [k2, v2] of Object.entries(v)) if (v2 !== null && v2 !== undefined && v2 !== "") chips.push({ key: `${k}.${k2}`, label: `${k} ${k2}`, value: Array.isArray(v2) ? v2.join(", ") : String(v2) }); }
-    else chips.push({ key, label: k.replace(/_/g, " "), value: Array.isArray(v) ? v.join(", ") : String(v) });
-  }
+  const walk = (obj, prefix) => {
+    for (const [k, v] of Object.entries(obj)) {
+      if (prefix === "" && k === "intent") continue;
+      if (v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length)) continue;
+      // "params" and "filters" are wrappers, not words a person said: the chip is named for the field inside them.
+      const path = prefix && !["params", "filters"].includes(prefix.split(".").pop()) ? `${prefix}.${k}` : k;
+      if (v && typeof v === "object" && !Array.isArray(v)) walk(v, ["params", "filters"].includes(k) ? (prefix ? `${prefix}.${k}` : k) : path);
+      else chips.push({ key: path, label: k.replace(/_/g, " "), value: Array.isArray(v) ? v.join(", ") : String(v) });
+    }
+  };
+  walk(q, "");
   return chips;
 }
+
 export function pushHistory(history, entry, max = 20) {
   const text = String((entry && entry.q) || "").trim();
   if (!text) return arr(history).slice(0, max);

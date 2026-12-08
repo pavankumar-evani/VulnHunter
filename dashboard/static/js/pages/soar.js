@@ -8,7 +8,7 @@ import { modal, liveBadge, segmented, onSeg, fmtWhen, relTime } from "../sxKit.j
 import { kpiStrip, pageHead, pageActions, autoRefresh, replaceSearch, skeletonPage, tabBar, wireTabBar, copyButton, wireCopy } from "../mxKit.js";
 import { copyText } from "../sxKit.js";
 import { validatePlaybook, stepGates, playbookSummary, filterRuns, runStats, runTimeline } from "../intelLogic.js";
-import { resetHost, failState, confirmBox, askText, pageKeys, barRow } from "../intelKit.js";
+import { resetHost, failState, confirmBox, askText, pageKeys, barRow, plainMessage } from "../intelKit.js";
 
 export const title = "SOAR Playbooks";
 
@@ -20,6 +20,8 @@ const OPS = ["eq", "ne", "in", "gte", "truthy", "falsy"];
 const NOTE = "A playbook is a short list of steps run against an alert. Quanta never acts on your systems itself: steps that change something send a signed request to an endpoint you own, and only after a second person approves. Start with a dry run, which contacts nothing.";
 const STEP_ICON = { investigate: "search", "enrich-indicators": "search", "add-note": "document", "update-alert": "queue", notify: "bell", "request-approval": "approved", "response-action": "run" };
 
+const OP_WORD = { eq: "is", ne: "is not", in: "is one of", gte: "is at least", truthy: "is set", falsy: "is not set" };
+const whenText = (w) => `${w.path} ${OP_WORD[w.op] || w.op}${w.op === "truthy" || w.op === "falsy" ? "" : ` ${Array.isArray(w.value) ? w.value.join(" / ") : w.value}`}`;
 const blank = () => ({ id: null, name: "", description: "", trigger: { mode: "manual", min_severity: "High" }, enabled: true, steps: [{ type: "investigate", params: { reputation: false, siem: false } }] });
 const fromTemplate = (t) => ({ id: null, name: t.name, description: t.description, trigger: { mode: t.trigger.mode, min_severity: t.trigger.min_severity || "High" }, enabled: true, steps: JSON.parse(JSON.stringify(t.steps)) });
 const defaultParams = (t) => (t === "notify" ? { channel: "webhook", text: "" } : t === "response-action" ? { action: "create-ticket", target: "{title}" } : t === "investigate" ? { reputation: false, siem: false } : t === "request-approval" ? { message: "Approve this response?" } : {});
@@ -29,7 +31,7 @@ export async function render(container) {
   onCleanup(() => { alive = false; });
   const qs = new URLSearchParams(window.location.search);
   const S = { tab: TABS.some(([k]) => k === qs.get("tab")) ? qs.get("tab") : "playbooks", run: qs.get("run") ? Number(qs.get("run")) : null, filter: { status: "", playbook: "", dry: "", q: "" }, sel: 0, mode: "idle" };
-  let catalog = null; let runs = []; let alertsOpen = []; let me = ""; let draft = null; let dirty = false;
+  let catalog = null; let runs = []; let alertsOpen = []; let alertsAt = 0; let me = ""; let draft = null; let dirty = false;
   const url = () => { const p = new URLSearchParams(); if (S.tab !== "playbooks") p.set("tab", S.tab); if (S.tab === "runs" && S.run) p.set("run", String(S.run)); replaceSearch(p.toString() ? `?${p}` : ""); };
 
   container.innerHTML = `<div class="sx-page mx-page in-page">${pageHead({ title: "SOAR playbooks", sub: NOTE, rightHtml: '<span id="so-live"></span><span id="so-age"></span><button type="button" class="ui-btn" id="so-new">New playbook</button>' })}
@@ -39,9 +41,9 @@ export async function render(container) {
   const setLive = (m) => { S.mode = m; $("#so-live").innerHTML = liveBadge(m); };
 
   async function load() {
-    const [c, r, al, m] = await Promise.allSettled([api.soarPlaybooks(), api.soarRuns(), api.socAlerts(), api.authMe()]);
+    const [c, r, m] = await Promise.allSettled([api.soarPlaybooks(), api.soarRuns(), api.authMe()]);
     if (c.status === "rejected") throw c.reason;
-    catalog = c.value; runs = r.status === "fulfilled" ? r.value.runs : []; alertsOpen = al.status === "fulfilled" ? al.value.alerts.filter((a) => a.status !== "closed") : [];
+    catalog = c.value; runs = r.status === "fulfilled" ? r.value.runs : [];
     me = m.status === "fulfilled" ? ((m.value.user || {}).email || "") : "";
     const a = $("#so-age"); a.innerHTML = dataAgeBadge(Date.now(), { label: "Updated", fresh: 60000, stale: 600000 }); mountDataAge(a);
   }
@@ -77,7 +79,7 @@ export async function render(container) {
       return `<div class="in-node-wrap" role="listitem">${i ? `<div class="in-link${gates[i - 1].role === "gate" || g.role === "gate" ? " in-link-gate" : ""}" aria-hidden="true"></div>` : ""}
         <${status ? "div" : "button"} ${status ? "" : `type="button" data-sel="${i}"`} class="${cls}" style="text-align:left;width:100%;font:inherit;color:inherit" ${i === sel ? 'aria-current="true"' : ""}>
           <div class="in-node-head"><span class="in-node-n">${i + 1}</span><span class="in-node-title">${e(catalog.step_types[s.type] || s.type)}</span>
-            ${g.role === "gate" ? chip("approval gate", { tone: "warn" }) : g.role === "covered" ? chip("changes your environment, behind the gate", { tone: "good" }) : g.role === "exposed" ? chip("changes your environment, no gate", { tone: "bad" }) : ""}${s.when ? chip(`only if ${s.when.path} ${s.when.op}`, { tone: "neutral" }) : ""}${lg ? chip(lg.status, { tone: STEP_TONE[lg.status] || "neutral" }) : ""}</div>
+            ${g.role === "gate" ? chip("approval gate", { tone: "warn" }) : g.role === "covered" ? chip("changes your environment, behind the gate", { tone: "good" }) : g.role === "exposed" ? chip("changes your environment, no gate", { tone: "bad" }) : ""}${s.when ? chip(`only if ${whenText(s.when)}`, { tone: "neutral" }) : ""}${lg ? chip(lg.status, { tone: STEP_TONE[lg.status] || "neutral" }) : ""}</div>
           <div class="in-node-sub">${e(stepSub(s))}</div>${lg && lg.detail ? `<div class="in-node-sub"><em>${e(lg.detail)}</em></div>` : ""}</${status ? "div" : "button"}>
         ${mine.length ? `<ul class="in-msgs" role="alert">${mine.map((m) => `<li class="in-msg in-msg-${m.level}">${e(m.text)}</li>`).join("")}</ul>` : ""}</div>`;
     }).join("")}</div>`;
@@ -105,7 +107,13 @@ export async function render(container) {
   function openStudio(d) { draft = d; dirty = false; S.sel = 0; S.tab = "studio"; show(); }
 
   // ------------------------------------------------------------------ running
+  // The alert list can be slow on a large estate (it is scored against the live queue), so it is read only when someone starts a run, and kept for a minute.
+  async function openAlerts() {
+    if (alertsAt && Date.now() - alertsAt < 60000) return alertsOpen;
+    const r = await api.socAlerts(); alertsOpen = r.alerts.filter((a) => a.status !== "closed"); alertsAt = Date.now(); return alertsOpen;
+  }
   async function startRun(pb) {
+    try { await openAlerts(); } catch (er) { toast(`The alerts could not be loaded: ${er.message}`, { tone: "bad" }); return; }
     if (!alertsOpen.length) { toast("There is no open alert to run it on. Alerts arrive from your SIEM or XDR.", { tone: "warn", href: "/soc" }); return; }
     const r = await modal({ title: `Run "${pb.name}"`, confirmLabel: "Start", description: "A dry run shows what would happen and contacts nothing.",
       body: `<label class="in-field"><span>Alert</span><select id="rn-a" class="sx-field">${alertsOpen.map((a) => `<option value="${a.id}">#${a.id} ${e(a.title)} (${e(a.asset || "no host")})</option>`).join("")}</select></label>
@@ -114,7 +122,7 @@ export async function render(container) {
     try {
       if (!r.dry_run) {
         const pre = await api.soarRun(pb.id, r);
-        if (!(await confirmBox({ title: "Start a real run", confirmLabel: "Start for real", danger: true, body: `<p>${e(pre.message)}</p><p>Steps:</p><pre>${e(pre.steps.map((s) => s.type).join("\n"))}</pre>` }))) return;
+        if (!(await confirmBox({ title: "Start a real run", confirmLabel: "Start for real", danger: true, body: `<p>${e(plainMessage(pre.message))}</p><p>Steps:</p><pre>${e(pre.steps.map((s) => s.type).join("\n"))}</pre>` }))) return;
         r.confirm = true;
       }
       const run = await api.soarRun(pb.id, r);

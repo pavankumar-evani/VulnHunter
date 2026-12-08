@@ -47,9 +47,10 @@ export function barRow({ label, value, ratio, tone = "", sub = "", href = "" }) 
 export function gauge({ used, projected, tone, label }) {
   const cap = 120;
   const u = Math.min(used, cap); const p = Math.min(projected, cap);
-  return `<div class="in-gauge in-tone-${escapeHtml(tone)}" role="img" aria-label="${escapeHtml(label)}: ${Math.round(used)}% used, heading for ${Math.round(projected)}%">
+  const heading = projected >= 150 ? "over 150%" : `${Math.round(projected)}%`;
+  return `<div class="in-gauge in-tone-${escapeHtml(tone)}" role="img" aria-label="${escapeHtml(label)}: ${Math.round(used)}% used, heading for ${heading}">
     <div class="in-gauge-bar"><i style="width:${(u / cap) * 100}%"></i><s style="left:${(p / cap) * 100}%"></s><u style="left:${(100 / cap) * 100}%"></u></div>
-    <div class="in-gauge-t"><b>${Math.round(used)}%</b> used <span class="ui-muted">on track for ${Math.round(projected)}%</span></div></div>`;
+    <div class="in-gauge-t"><b>${Math.round(used)}%</b> used <span class="ui-muted">on track for ${heading}</span></div></div>`;
 }
 
 // A line/area chart with an optional moving average and flagged points. points: [{label, value, flagged?, detail?}]
@@ -90,6 +91,8 @@ export function resetHost(el) { if (!el || !el.parentNode) return el; const f = 
 
 export function help(text) { return `<button type="button" class="ui-icon-btn in-help" ${tipAttr(text)} aria-label="${escapeHtml(text)}">${icon("faq", 14)}</button>`; }
 export function csvDownload(name, text) { downloadText(name, text, "text/csv"); }
+// A server preview message ends with an instruction for API callers ("Send confirm=true to proceed."). On a page the Confirm button is that step, so the sentence is dropped.
+export function plainMessage(msg) { return String(msg == null ? "" : msg).replace(/\s*(Send|Pass|Set|Resend)\s+confirm=true[^.]*\.?/gi, "").trim(); }
 export { copyText, onCleanup };
 
 // An element-scoped keyboard handler that is removed when the page is left. keys: { "/": fn, "n": fn }. Ignored while typing in a field or a dialog is open.
