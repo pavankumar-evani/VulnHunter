@@ -273,11 +273,13 @@ export function renderGraphView(host, graph, opts = {}) {
   const download = (name, type, text) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
   const fileBase = () => `quanta-${graph.module || "graph"}-graph`;
   bind("json", "click", () => download(fileBase() + ".json", "application/json", JSON.stringify({ ...graph, analysis: { ...A.summary, hubs: A.summary.hubs.map((x) => x.id), chokepoints: A.summary.chokepoints.map((x) => x.id), important: A.summary.important.map((x) => x.id) } }, null, 2)));
-  bind("svg", "click", () => {
+  // The standalone SVG of what is drawn (also used for the PNG export by the explorer page).
+  const svgText = () => {
     const b = world.getBBox(), m = 24;
     const body = world.innerHTML.replace(/ tabindex="0" role="button"/g, "");
-    download(fileBase() + ".svg", "image/svg+xml", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${b.x - m} ${b.y - m} ${b.width + 2 * m} ${b.height + 2 * m}" width="${Math.round(b.width + 2 * m)}" height="${Math.round(b.height + 2 * m)}"><rect x="${b.x - m}" y="${b.y - m}" width="${b.width + 2 * m}" height="${b.height + 2 * m}" fill="#0a0e1a"/><defs><marker id="gv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#5d6e9f"/></marker></defs>${body}</svg>`);
-  });
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${b.x - m} ${b.y - m} ${b.width + 2 * m} ${b.height + 2 * m}" width="${Math.round(b.width + 2 * m)}" height="${Math.round(b.height + 2 * m)}"><rect x="${b.x - m}" y="${b.y - m}" width="${b.width + 2 * m}" height="${b.height + 2 * m}" fill="#0a0e1a"/><defs><marker id="gv-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#5d6e9f"/></marker></defs>${body}</svg>`;
+  };
+  bind("svg", "click", () => download(fileBase() + ".svg", "image/svg+xml", svgText()));
   host.addEventListener("click", (ev) => {
     const kind = ev.target.closest("[data-kind]");
     if (kind) { const k = kind.getAttribute("data-kind"); S.hidden.has(k) ? S.hidden.delete(k) : S.hidden.add(k); if (S.selected && S.hidden.has(nodeById.get(S.selected).kind)) S.selected = null; draw(); drawPanel(); return; }
@@ -316,5 +318,7 @@ export function renderGraphView(host, graph, opts = {}) {
     return nodes.size;
   }
 
-  return { destroy() { ro?.disconnect(); }, select, setHighlight };
+  // Re-run the force layout with another spacing and fit it again (the explorer page's layout control).
+  function relayout(opts) { const next = forceLayout(graph, opts); pos.clear(); for (const [k, v] of next) pos.set(k, v); S.touched = false; fitView(); draw(); }
+  return { destroy() { ro?.disconnect(); }, select, setHighlight, relayout, svgText, fileBase };
 }
