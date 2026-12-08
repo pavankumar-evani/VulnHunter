@@ -1,338 +1,128 @@
-// ML Insights: real, unsupervised machine learning (scikit-learn), genuinely fit at
-// request time against this app's own real finding/asset data - see
-// remediation/enrichment/ml_insights.py's module docstring for exactly what this is and
-// (just as importantly) what it deliberately is NOT. Unlike every other "smart-looking"
-// feature in this app (owner suggestions, ATT&CK tagging, compensating-control
-// suggestions), the models here are real IsolationForest/KMeans/TF-IDF fits, not keyword
-// heuristics - and unlike those heuristics, this page says so plainly.
+// ML Insights: real, unsupervised scikit-learn models fit at request time against this estate's own findings and assets (remediation/enrichment/ml_insights.py).
+// The page leads with what each model is: its method, how many samples it saw, and an honest confidence label that falls with the sample size. Output is advisory;
+// it never feeds the deterministic remediation policy or priority rules. There is no supervised model here and no claim of prediction.
 import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
 import { openFindingDetail } from "../findingDetail.js";
-import { exportButtonsHtml, wireExportButtons } from "../export.js";
-import { columnPickerHtml, loadVisibleColumns, applyColumnVisibility, wireColumnPicker } from "../columnPicker.js";
-import { paginate, paginationHtml, wirePagination } from "../pagination.js";
-import { environmentCellHtml } from "../assetLookup.js";
 import { groupLabelFor } from "../domainGrouping.js";
+import { environmentCellHtml } from "../assetLookup.js";
+import { chip, severityChip, emptyState, onCleanup, openDrawer, toast, debounce, dataAgeBadge, mountDataAge, tipAttr } from "../ui.js";
+import { kpiStrip, pageHead, pageActions, replaceSearch, skeletonPage, tabBar, wireTabBar, selectableTable, meter } from "../mxKit.js";
+import { sortRows } from "../tableMath.js";
+import { modelCards, anomalySeverity, anomalyFraction, filterAnomalies } from "../intelLogic.js";
+import { resetHost, failState, pageKeys, barRow } from "../intelKit.js";
 
 export const title = "ML Insights";
 
-// Order matches the header row/anomalyRowHtml() below - see columnPicker.js. Critical
-// count and Team start hidden - Risk Score/Anomaly Score/Why flagged are this table's
-// whole point and stay visible.
-const ANOMALY_COLUMNS = [
-  { id: "asset", label: "Asset" },
-  { id: "type", label: "Type" },
-  { id: "environment", label: "Environment" },
-  { id: "findings", label: "Findings" },
-  { id: "critical", label: "Critical", defaultVisible: false },
-  { id: "kev", label: "KEV" },
-  { id: "risk", label: "Risk Score" },
-  { id: "anomaly_score", label: "Anomaly Score" },
-  { id: "why_flagged", label: "Why flagged" },
-  { id: "owner", label: "Owner" },
-  { id: "team", label: "Team", defaultVisible: false },
-];
+const e = escapeHtml;
+const TABS = [["anomalies", "Anomalous assets"], ["clusters", "Risk clusters"], ["method", "Method and limits"]];
 
-const ANOMALY_EXPORT_COLUMNS = [
-  { label: "Asset", value: (a) => a.name },
-  { label: "Domain", value: (a) => a.groupLabel },
-  { label: "Type", value: (a) => a.type },
-  { label: "Environment", value: (a) => a.environment },
-  { label: "Findings", value: (a) => a.finding_count },
-  { label: "Critical", value: (a) => a.critical_count },
-  { label: "KEV", value: (a) => a.kev_count },
-  { label: "Risk Score", value: (a) => a.risk_score },
-  { label: "Anomaly Score", value: (a) => a.anomaly_score },
-  { label: "Why flagged", value: (a) => (a.reasons || []).join("; ") },
-  { label: "Owner", value: (a) => a.owner },
-  { label: "Team", value: (a) => a.team },
-];
-
-function reasonsHtml(reasons) {
-  if (!reasons || !reasons.length) return `<span class="muted">—</span>`;
-  return `<ul style="margin:0; padding-left:18px">${reasons.map((r) => `<li style="margin-bottom:2px">${escapeHtml(r)}</li>`).join("")}</ul>`;
-}
-
-function anomalyRowHtml(a) {
-  return `
-    <tr>
-      <td data-col="asset">${escapeHtml(a.name)}</td>
-      <td data-col="type">${escapeHtml(a.type)}</td>
-      <td data-col="environment">${environmentCellHtml(a.environment, escapeHtml)}</td>
-      <td data-col="findings">${a.finding_count}</td>
-      <td data-col="critical">${a.critical_count}</td>
-      <td data-col="kev">${a.kev_count}</td>
-      <td data-col="risk">${typeof a.risk_score === "number" ? `<span class="badge badge-${(a.risk_tier || "").toLowerCase()}">${a.risk_score}</span>` : `<span class="muted">—</span>`}</td>
-      <td data-col="anomaly_score"><code>${a.anomaly_score}</code></td>
-      <td data-col="why_flagged" class="wrap-cell">${reasonsHtml(a.reasons)}</td>
-      <td data-col="owner">${escapeHtml(a.owner || "Unowned")}</td>
-      <td data-col="team">${escapeHtml(a.team || "—")}</td>
-    </tr>`;
-}
-
-// Each anomalous asset's domain is derived from its OWN real findings (majority vote,
-// the same taxonomy groupLabelFor() already uses for Compensating Controls/Threat
-// Intel/Remediation Approvals) rather than a separate asset-type-to-domain table,
-// since one asset type (e.g. "unix-server") can host findings from more than one
-// domain (e.g. both OS and container-runtime) - ties fall back to the first-encountered
-// label. An asset with no findings in the live queue (a rare edge case) honestly falls
-// back to "Other" rather than a guessed domain.
 function dominantGroupLabel(findings) {
   if (!findings.length) return "Other";
   const counts = new Map();
-  for (const f of findings) {
-    const label = groupLabelFor(f);
-    counts.set(label, (counts.get(label) || 0) + 1);
-  }
-  let best = null;
-  let bestCount = -1;
-  for (const [label, count] of counts) {
-    if (count > bestCount) { best = label; bestCount = count; }
-  }
+  for (const f of findings) { const l = groupLabelFor(f); counts.set(l, (counts.get(l) || 0) + 1); }
+  let best = null; let n = -1;
+  for (const [l, c] of counts) if (c > n) { best = l; n = c; }
   return best;
 }
 
-// Renders `pagedRows` (each already carrying a `groupLabel`) into a tbody's innerHTML,
-// with a divider row before every group change - same pattern remediationApprovals.js/
-// compensatingControls.js/threatIntel.js use for their own domain-grouped tables.
-// `allFilteredRows` (the full, pre-pagination set) is what each divider's own count is
-// computed from, so it stays accurate even when a group spans multiple pages.
-function groupedRowsHtml(pagedRows, allFilteredRows, rowHtml, colspan) {
-  let lastGroupKey = null;
-  const parts = [];
-  for (const row of pagedRows) {
-    if (row.groupLabel !== lastGroupKey) {
-      const groupCount = allFilteredRows.filter((r) => r.groupLabel === row.groupLabel).length;
-      parts.push(`<tr class="table-section-row"><td colspan="${colspan}">${escapeHtml(row.groupLabel)} (${groupCount})</td></tr>`);
-      lastGroupKey = row.groupLabel;
-    }
-    parts.push(rowHtml(row));
-  }
-  return parts.join("");
-}
-
-function clusterMembersHtml(members) {
-  if (!members.length) return `<tr><td colspan="6" class="empty-state">No members.</td></tr>`;
-  return members.map((f) => `
-    <tr>
-      <td><button type="button" class="link-button cluster-finding-link" data-finding-id="${escapeHtml(f.id)}">${escapeHtml(f.id)}</button></td>
-      <td>${escapeHtml(f.asset && f.asset.name)}</td>
-      <td>${escapeHtml(f.severity)}</td>
-      <td>${f.cvss ?? "—"}</td>
-      <td class="wrap-cell">${escapeHtml(f.title)}</td>
-      <td>${f.kev && f.kev.listed ? `<span class="badge badge-critical">KEV</span>` : `<span class="muted">—</span>`}</td>
-    </tr>`).join("");
-}
-
-function clusterRowHtml(summary) {
-  return `
-    <tr class="cluster-row" data-cluster-id="${summary.cluster_id}">
-      <td>#${summary.cluster_id}</td>
-      <td>${summary.size}</td>
-      <td>${summary.dominant_severity ? `<span class="badge badge-${summary.dominant_severity.toLowerCase()}">${escapeHtml(summary.dominant_severity)}</span>` : "—"}</td>
-      <td>${escapeHtml(summary.dominant_asset_type || "—")}</td>
-      <td>${summary.avg_cvss ?? "—"}</td>
-      <td>${summary.avg_epss !== null && summary.avg_epss !== undefined ? `${(summary.avg_epss * 100).toFixed(1)}%` : "—"}</td>
-      <td>${summary.kev_count}</td>
-      <td><button type="button" class="link-button cluster-toggle" data-cluster-id="${summary.cluster_id}">View members ▾</button></td>
-    </tr>
-    <tr class="cluster-members-row" data-cluster-members="${summary.cluster_id}" hidden>
-      <td colspan="8">
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead><tr><th>ID</th><th>Asset</th><th>Severity</th><th>CVSS</th><th>Title</th><th>KEV</th></tr></thead>
-            <tbody id="cluster-members-${summary.cluster_id}"></tbody>
-          </table>
-        </div>
-        <p class="filter-count" id="cluster-members-note-${summary.cluster_id}"></p>
-      </td>
-    </tr>`;
-}
-
 export async function render(container) {
-  container.innerHTML = `<div class="empty-state">Loading — fitting real scikit-learn models against the live dataset…</div>`;
+  let alive = true;
+  onCleanup(() => { alive = false; });
+  const qs = new URLSearchParams(window.location.search);
+  const S = { tab: TABS.some(([k]) => k === qs.get("tab")) ? qs.get("tab") : "anomalies", q: qs.get("q") || "", group: qs.get("group") || "", type: qs.get("type") || "", unowned: qs.get("unowned") === "true", sort: { key: "anomaly", dir: "asc" } };
+  const url = () => { const p = new URLSearchParams(); if (S.tab !== "anomalies") p.set("tab", S.tab); if (S.q) p.set("q", S.q); if (S.group) p.set("group", S.group); if (S.type) p.set("type", S.type); if (S.unowned) p.set("unowned", "true"); replaceSearch(p.toString() ? `?${p}` : ""); };
 
-  const [anomaliesData, clustersData, queue] = await Promise.all([
-    api.mlAssetAnomalies(),
-    api.mlFindingClusters(),
-    api.queue(),
-  ]);
+  container.innerHTML = `<div class="sx-page mx-page in-page">${pageHead({ title: "ML insights", sub: "Unsupervised machine learning fit at request time on your own findings and assets. Each card says which model, how many samples, and how much to trust it. It highlights where to look; it does not predict outcomes.", rightHtml: '<span id="ml-age"></span><button type="button" class="ui-btn ui-btn-ghost" id="ml-refit">Refit models</button>' })}
+    <div id="ml-kpis" class="sx-kpis mx-kpis" hidden></div><div id="ml-cards" class="in-cards"></div><div id="ml-tabs" class="in-tabbar"></div><div id="ml-body">${skeletonPage(4)}</div></div>`;
+  const $ = (s) => container.querySelector(s);
+  const body = () => $("#ml-body");
 
-  const findingsByAssetName = new Map();
-  for (const f of queue.findings) {
-    const name = f.asset && f.asset.name;
-    if (!name) continue;
-    if (!findingsByAssetName.has(name)) findingsByAssetName.set(name, []);
-    findingsByAssetName.get(name).push(f);
-  }
-  const anomaliesAll = anomaliesData.anomalies.map((a) => ({
-    ...a,
-    groupLabel: dominantGroupLabel(findingsByAssetName.get(a.name) || []),
-  }));
-  const groupLabels = [...new Set(anomaliesAll.map((a) => a.groupLabel))].sort();
-  const ANOMALY_COLSPAN = ANOMALY_COLUMNS.length;
-
-  const clusters = clustersData.clusters;
-  // Cluster members are fetched lazily, one cluster at a time, only when a user
-  // actually clicks "View members" - keeps the initial page load to just the anomaly
-  // rows + cluster summaries, not all ~9,400 tagged findings up front.
-  const loadedMembersByCluster = new Map();
-
-  let page = 1;
-  let groupFilter = "all";
-  let visibleColumns = loadVisibleColumns("ml-anomalies", ANOMALY_COLUMNS);
-
-  function renderAnomalyRows() {
-    const filtered = groupFilter === "all" ? anomaliesAll : anomaliesAll.filter((a) => a.groupLabel === groupFilter);
-    const paged = paginate(filtered, page);
-    page = paged.page;
-    const tbody = container.querySelector("#anomaly-body");
-    tbody.innerHTML = paged.rows.length
-      ? groupedRowsHtml(paged.rows, filtered, anomalyRowHtml, ANOMALY_COLSPAN)
-      : `<tr><td colspan="${ANOMALY_COLSPAN}" class="empty-state">No anomalies flagged${groupFilter === "all" ? "" : " in this domain"}.</td></tr>`;
-    applyColumnVisibility(container.querySelector("#anomaly-table"), visibleColumns);
-    const paginationEl = container.querySelector("#anomaly-pagination");
-    if (paginationEl) paginationEl.innerHTML = paginationHtml(paged.page, paged.totalPages);
-    const countEl = container.querySelector("#anomaly-count");
-    if (countEl) countEl.textContent = `${filtered.length} of ${anomaliesAll.length} flagged asset(s)`;
+  let A = null; let C = null; let rows = []; let members = new Map(); let table = null;
+  async function load() {
+    const [a, c, q] = await Promise.all([api.mlAssetAnomalies(), api.mlFindingClusters(), api.queue()]);
+    A = a; C = c;
+    const byAsset = new Map();
+    for (const f of q.findings) { const n = f.asset && f.asset.name; if (!n) continue; if (!byAsset.has(n)) byAsset.set(n, []); byAsset.get(n).push(f); }
+    rows = a.anomalies.map((x) => ({ ...x, groupLabel: dominantGroupLabel(byAsset.get(x.name) || []) }));
+    const age = $("#ml-age"); age.innerHTML = dataAgeBadge(Date.now(), { label: "Fitted", fresh: 600000, stale: 3600000 }); mountDataAge(age);
   }
 
-  container.innerHTML = `
-    <div class="callout">
-      <strong>This page is real, live-trained machine learning</strong> - scikit-learn
-      models genuinely fit at request time against this app's actual finding/asset data
-      (${anomaliesData.total_assets.toLocaleString()} assets, ${clustersData.total_findings.toLocaleString()}
-      findings), not a keyword heuristic like the owner suggestions or ATT&amp;CK tags
-      elsewhere in this app. It is <strong>unsupervised</strong> learning only (anomaly
-      detection, clustering, text similarity) - it needs no labeled examples, which is
-      good, because this app's real labeled data (5 asset-ownership entries) is nowhere
-      near enough to validate supervised predictions on. It never replaces or feeds into
-      the deterministic <a href="/remediation-policy" data-link>Remediation Policy</a> or
-      <a href="/priority-rules" data-link>Priority Rules</a> engines - it's an advisory
-      insights layer alongside them. See the <a href="/faq" data-link>FAQ</a> for the full
-      explanation, including why remediation-outcome prediction isn't (and won't be)
-      offered.
-    </div>
+  function head() {
+    const t = (key, label, value, extra = {}) => ({ key, label, value, filterable: false, ...extra });
+    kpiStrip($("#ml-kpis"), [t("fl", "Assets flagged", rows.length, { tone: rows.length ? "warn" : "good", hint: "Statistical outliers against peers of the same asset type." }), t("as", "Assets analysed", A.total_assets), t("cl", "Risk clusters", C.clusters.length), t("fi", "Findings analysed", C.total_findings),
+      t("un", "Flagged and unowned", rows.filter((r) => !r.owner).length, { tone: rows.some((r) => !r.owner) ? "warn" : "good", hint: "An outlier nobody owns is the first to look at." })], () => {});
+    $("#ml-cards").innerHTML = modelCards({ anomalies: A, clusters: C }).map((m) => `<div class="in-card"><h4>${e(m.name)}</h4><span class="ui-muted">${e(m.method)}</span>
+      <dl class="in-kv"><dt>Samples</dt><dd>${m.n.toLocaleString()} ${e(m.unit)}</dd><dt>Output</dt><dd>${e(m.output)}</dd><dt>Confidence</dt><dd><span class="in-conf in-conf-${m.conf.level}"><i aria-hidden="true"></i>${e(m.conf.label)}</span></dd></dl><p class="ui-muted">${e(m.limits)}</p></div>`).join("");
+  }
 
-    <div class="kpi-grid">
-      <div class="kpi-card kpi-danger"><div class="kpi-value">${anomaliesAll.length}</div><div class="kpi-label">Anomalous assets flagged</div></div>
-      <div class="kpi-card"><div class="kpi-value">${anomaliesData.total_assets.toLocaleString()}</div><div class="kpi-label">Assets analyzed (IsolationForest, per asset type)</div></div>
-      <div class="kpi-card"><div class="kpi-value">${clusters.length}</div><div class="kpi-label">Risk-archetype clusters discovered (KMeans)</div></div>
-      <div class="kpi-card"><div class="kpi-value">${clustersData.total_findings.toLocaleString()}</div><div class="kpi-label">Findings analyzed</div></div>
-    </div>
+  const tabs = () => { $("#ml-tabs").innerHTML = tabBar("ML insight sections", TABS.map(([id, label]) => ({ id, label, count: id === "anomalies" ? rows.length : id === "clusters" ? C.clusters.length : undefined })), S.tab); };
+  function show() { tabs(); url(); resetHost($("#ml-body")); ({ anomalies, clusters, method }[S.tab] || anomalies)(); }
 
-    <h3>Anomalous Assets</h3>
-    <p class="subtitle">
-      Each asset's real feature vector (finding count, critical count, KEV count,
-      severity mix, max CVSS/EPSS) fit against an <code>IsolationForest</code> trained
-      separately per asset type - flags assets whose profile is a genuine statistical
-      outlier vs. peers of the <em>same type</em>, with the specific deviating feature(s)
-      named (by real z-score) in "Why flagged". Sorted most-anomalous first.
-    </p>
-    <p class="filter-count" style="margin:-4px 0 8px">
-      Grouped by security domain (derived from each asset's own real findings), same
-      taxonomy as Compensating Controls/Threat Intel/Remediation Approvals.
-    </p>
-    <div class="filter-bar">
-      <label>Domain
-        <select id="anomaly-f-group">
-          <option value="all">All (${anomaliesAll.length})</option>
-          ${groupLabels.map((label) => `<option value="${escapeHtml(label)}">${escapeHtml(label)}</option>`).join("")}
-        </select>
-      </label>
-      <span class="filter-count" id="anomaly-count"></span>
-    </div>
-    <div class="table-toolbar">
-      ${exportButtonsHtml("ml-anomalies")}
-      ${columnPickerHtml("ml-anomalies", ANOMALY_COLUMNS, visibleColumns)}
-    </div>
-    <div class="table-scroll">
-      <table class="data-table" id="anomaly-table">
-        <thead>
-          <tr>
-            <th data-col="asset">Asset</th><th data-col="type">Type</th><th data-col="environment">Environment</th><th data-col="findings">Findings</th><th data-col="critical">Critical</th><th data-col="kev">KEV</th>
-            <th data-col="risk">Risk Score</th><th data-col="anomaly_score">Anomaly Score</th><th data-col="why_flagged">Why flagged</th><th data-col="owner">Owner</th><th data-col="team">Team</th>
-          </tr>
-        </thead>
-        <tbody id="anomaly-body"></tbody>
-      </table>
-    </div>
-    <div id="anomaly-pagination"></div>
+  function anomalies() {
+    const groups = [...new Set(rows.map((r) => r.groupLabel))].sort(); const types = [...new Set(rows.map((r) => r.type))].sort();
+    const keys = { anomaly: (r) => r.anomaly_score, asset: (r) => r.name, findings: (r) => r.finding_count, kev: (r) => r.kev_count, risk: (r) => r.risk_score || 0, type: (r) => r.type };
+    const view = () => { const f = filterAnomalies(rows, S); return sortRows(f, keys[S.sort.key] || keys.anomaly, ["asset", "type"].includes(S.sort.key) ? "text" : "number", S.sort.dir); };
+    body().innerHTML = `<div class="in-page"><div class="in-toolbar" role="search"><input type="search" class="sx-field" id="ml-q" placeholder="Search asset, type, reason, owner" value="${e(S.q)}" aria-label="Search flagged assets">
+        <select class="sx-field" id="ml-g" aria-label="Security domain"><option value="">All domains</option>${groups.map((g) => `<option${S.group === g ? " selected" : ""}>${e(g)}</option>`).join("")}</select>
+        <select class="sx-field" id="ml-t" aria-label="Asset type"><option value="">All types</option>${types.map((g) => `<option${S.type === g ? " selected" : ""}>${e(g)}</option>`).join("")}</select>
+        <label class="in-seg-wrap"><input type="checkbox" id="ml-u" ${S.unowned ? "checked" : ""}> Unowned only</label><span class="ui-muted mx-count" id="ml-n" role="status" aria-live="polite"></span></div>
+      <p class="in-note">Scores come from the model's decision function: lower, and below zero, is more anomalous. Each asset's finding count, critical count, KEV count, severity mix and highest CVSS and EPSS, fit against one IsolationForest per asset type. "Why flagged" names the features that deviate most from peers, by z-score.</p><div id="ml-table"></div></div>`;
+    const setCount = (n) => { $("#ml-n").textContent = `${n} of ${rows.length} flagged`; };
+    table = selectableTable($("#ml-table"), { rows: view(), rowKey: (r) => r.name, caption: "Anomalous assets", csvName: "quanta-ml-anomalous-assets", storageKey: "ml-anomalies", rowHeight: 74, maxHeight: 560, sort: S.sort,
+      onSort: (k) => { S.sort = { key: k, dir: S.sort.key === k && S.sort.dir === "desc" ? "asc" : "desc" }; table.setSort(S.sort); table.setRows(view()); },
+      emptyHtml: emptyState({ title: rows.length ? "No flagged asset matches" : "No asset is a statistical outlier", body: rows.length ? "Loosen a filter." : "With few assets per type the model may flag nothing. That means no outlier against peers, not that nothing is wrong.", iconName: "ml" }),
+      columns: [
+        { key: "a", label: "Asset", width: 190, sortKey: "asset", csv: (r) => r.name, render: (r) => `<strong class="mx-clip" title="${e(r.name)}">${e(r.name)}</strong><div class="mx-sub">${e(r.groupLabel)}</div>` },
+        { key: "t", label: "Type", width: 140, sortKey: "type", csv: (r) => r.type, render: (r) => `<span class="mx-clip">${e(r.type)}</span><div class="mx-sub">${environmentCellHtml(r.environment, e)}</div>` },
+        { key: "s", label: "Anomaly score", width: 140, sortKey: "anomaly", csv: (r) => r.anomaly_score, render: (r) => `${meter(anomalyFraction(r.anomaly_score), { tone: anomalySeverity(r.anomaly_score) === "strong" ? "bad" : "warn", label: `Anomaly score ${r.anomaly_score}, ${anomalySeverity(r.anomaly_score)}` })} <code>${e(r.anomaly_score)}</code><div class="mx-sub">${anomalySeverity(r.anomaly_score)}</div>` },
+        { key: "f", label: "Findings", width: 90, align: "right", sortKey: "findings", csv: (r) => r.finding_count, render: (r) => `${r.finding_count}<div class="mx-sub">${r.critical_count} critical</div>` },
+        { key: "k", label: "KEV", width: 70, align: "right", sortKey: "kev", csv: (r) => r.kev_count, render: (r) => String(r.kev_count) },
+        { key: "r", label: "Risk", width: 80, align: "right", sortKey: "risk", csv: (r) => r.risk_score, render: (r) => (typeof r.risk_score === "number" ? chip(String(r.risk_score), { tone: ["critical", "high"].includes(String(r.risk_tier || "").toLowerCase()) ? "bad" : "neutral", title: r.risk_tier || "" }) : '<span class="ui-muted">none</span>') },
+        { key: "w", label: "Why flagged", width: 330, csv: (r) => (r.reasons || []).join("; "), render: (r) => ((r.reasons || []).length ? `<span class="mx-title" title="${e(r.reasons.join("; "))}">${e(r.reasons.slice(0, 2).join("; "))}${r.reasons.length > 2 ? ` (+${r.reasons.length - 2})` : ""}</span>` : '<span class="ui-muted">none given</span>') },
+        { key: "o", label: "Owner", width: 150, csv: (r) => r.owner || "", render: (r) => (r.owner ? `<span class="mx-clip">${e(r.owner)}</span><div class="mx-sub">${e(r.team || "")}</div>` : '<span class="mx-unowned">unowned</span>') },
+      ],
+      onOpen: (r) => openDrawer({ title: r.name, html: `<div class="in-page"><dl class="in-kv"><dt>Type</dt><dd>${e(r.type)}</dd><dt>Domain</dt><dd>${e(r.groupLabel)}</dd><dt>Anomaly score</dt><dd>${e(r.anomaly_score)} (${anomalySeverity(r.anomaly_score)})</dd><dt>Findings</dt><dd>${r.finding_count}, ${r.critical_count} critical, ${r.kev_count} KEV</dd><dt>Owner</dt><dd>${e(r.owner || "unowned")}${r.team ? `, ${e(r.team)}` : ""}</dd></dl>
+        <h3>Why it was flagged</h3><ul class="mx-list">${(r.reasons || []).map((x) => `<li>${e(x)}</li>`).join("") || "<li>No reason recorded.</li>"}</ul><p class="in-note">A flag means this asset differs from peers of its type on the features above. Check whether the difference is expected before acting.</p>
+        <div class="in-actions"><a class="ui-btn" href="/queue?asset=${encodeURIComponent(r.name)}" data-link>Findings on this asset</a><a class="ui-btn ui-btn-ghost" href="/ownership" data-link>Assign an owner</a></div></div>` }) });
+    setCount(view().length);
+    const redo = () => { const v = view(); table.setRows(v); setCount(v.length); url(); };
+    $("#ml-q").addEventListener("input", debounce((ev) => { S.q = ev.target.value; redo(); }, 150));
+    $("#ml-g").addEventListener("change", (ev) => { S.group = ev.target.value; redo(); }); $("#ml-t").addEventListener("change", (ev) => { S.type = ev.target.value; redo(); }); $("#ml-u").addEventListener("change", (ev) => { S.unowned = ev.target.checked; redo(); });
+  }
 
-    <h3 style="margin-top:28px">Finding Risk Clusters</h3>
-    <p class="subtitle">
-      Findings grouped by <code>KMeans</code> into naturally-occurring risk archetypes
-      (by severity, CVSS, EPSS, KEV status, and asset/scan type) - each cluster's profile
-      below is computed from its <em>actual</em> members, not a predefined label.
-    </p>
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Cluster</th><th>Size</th><th>Dominant severity</th><th>Dominant asset type</th>
-            <th>Avg CVSS</th><th>Avg EPSS</th><th>KEV count</th><th></th>
-          </tr>
-        </thead>
-        <tbody id="cluster-body">${clusters.map((c) => clusterRowHtml(c)).join("")}</tbody>
-      </table>
-    </div>
+  function clusters() {
+    const list = [...C.clusters].sort((a, b) => b.size - a.size); const max = Math.max(1, ...list.map((c) => c.size));
+    body().innerHTML = `<div class="in-page"><p class="in-note">Findings grouped by KMeans into naturally occurring risk archetypes (severity, CVSS, EPSS, KEV and type). Each profile is computed from its actual members, not a label chosen in advance. The number of clusters is a modelling choice.</p>
+      ${list.length ? `<div class="in-cards">${list.map((c) => `<div class="in-card"><h4>Cluster #${c.cluster_id}</h4><div class="in-chips">${c.dominant_severity ? severityChip(c.dominant_severity) : ""}${chip(c.dominant_asset_type || "mixed types")}${c.kev_count ? chip(`${c.kev_count} KEV`, { tone: "bad" }) : ""}</div>
+        ${barRow({ label: "Size", value: c.size.toLocaleString(), ratio: c.size / max })}<dl class="in-kv"><dt>Average CVSS</dt><dd>${c.avg_cvss ?? "none"}</dd><dt>Average EPSS</dt><dd>${c.avg_epss != null ? `${(c.avg_epss * 100).toFixed(1)}%` : "none"}</dd></dl>
+        <div class="in-card-foot"><button type="button" class="ui-btn ui-btn-ghost sx-btn-sm" data-cluster="${c.cluster_id}">View members</button></div></div>`).join("")}</div>`
+        : emptyState({ title: "No clusters", body: "There are too few findings to cluster. Ingest scanner data first.", actionLabel: "Connections", actionHref: "/connections", iconName: "ml" })}
+      <div class="in-callout">Similar findings (TF-IDF with cosine similarity) are in any finding's detail: open a finding and look for "Similar findings".</div></div>`;
+    body().querySelectorAll("[data-cluster]").forEach((b) => b.addEventListener("click", async () => {
+      const id = Number(b.dataset.cluster); const d = openDrawer({ title: `Cluster #${id} members`, width: 640, html: '<div class="ui-skel ui-skel-table"></div>' });
+      try {
+        if (!members.has(id)) members.set(id, await api.mlFindingClusterMembers(id));
+        const r = members.get(id);
+        d.body.innerHTML = `<div class="in-page"><table class="in-table"><caption class="in-sr-only">Members of cluster ${id}</caption><thead><tr><th>ID</th><th>Asset</th><th>Severity</th><th class="num">CVSS</th><th>Title</th></tr></thead><tbody>${r.members.map((f) => `<tr><td><button type="button" class="in-tok" data-fid="${e(f.id)}">${e(f.id)}</button></td><td>${e(f.asset && f.asset.name)}</td><td>${severityChip(f.severity)}${f.kev && f.kev.listed ? " " + chip("KEV", { tone: "bad" }) : ""}</td><td class="num">${f.cvss ?? ""}</td><td>${e(f.title)}</td></tr>`).join("")}</tbody></table>
+          ${r.total > r.members.length ? `<p class="ui-muted">Showing ${r.members.length} of ${r.total}.</p>` : ""}</div>`;
+        d.body.addEventListener("click", (ev) => { const t = ev.target.closest("[data-fid]"); if (!t) return; const f = r.members.find((x) => x.id === t.dataset.fid); if (f) openFindingDetail(f); });
+      } catch (er) { d.body.innerHTML = failState(er, "The members could not be loaded"); }
+    }));
+  }
 
-    <div class="callout" style="margin-top:16px">
-      <strong>Similar findings</strong> (real TF-IDF + cosine-similarity text search) are
-      available on any finding's detail view - click a finding ID anywhere in this app,
-      then look for the "Similar findings" section.
-    </div>`;
+  function method() {
+    body().innerHTML = `<div class="in-page"><div class="in-panel"><h3>What this page is</h3><p class="in-lead">Scikit-learn models are fit when you open the page, on the data in this deployment. Nothing is trained elsewhere, and no model output feeds the deterministic <a href="/remediation-policy" data-link>remediation policy</a> or <a href="/priority-rules" data-link>priority rules</a>.</p></div>
+      <div class="in-cols"><div class="in-panel"><h3>Why unsupervised only</h3><p>Anomaly detection, clustering and text similarity need no labelled examples. The labelled data in a typical deployment (a handful of asset-ownership entries) is nowhere near enough to validate a supervised prediction, so none is offered. Remediation-outcome prediction is deliberately not available.</p></div>
+        <div class="in-panel"><h3>How to read confidence</h3><p>Confidence here is about sample size, not accuracy. Fewer than 30 samples is Low, up to 200 is Moderate, above that Reasonable. A Reasonable label means the model had enough data to find structure, not that every flag is a problem.</p></div>
+        <div class="in-panel"><h3>What to do with a flag</h3><p>Treat it as a place to look. Open the asset, read why it differs from peers, and decide. A flag with an owner and a known reason can be ignored; an unowned outlier is worth an owner first.</p></div></div></div>`;
+  }
 
-  wireExportButtons(container, "ml-anomalies", {
-    getRows: () => (groupFilter === "all" ? anomaliesAll : anomaliesAll.filter((a) => a.groupLabel === groupFilter)),
-    columns: ANOMALY_EXPORT_COLUMNS,
-    filenameBase: "quanta-ml-anomalous-assets",
-  });
-  wireColumnPicker(container, "ml-anomalies", (visible) => {
-    visibleColumns = visible;
-    applyColumnVisibility(container.querySelector("#anomaly-table"), visibleColumns);
-  });
-
-  renderAnomalyRows();
-  wirePagination(container, (p) => { page = p; renderAnomalyRows(); });
-  container.querySelector("#anomaly-f-group").addEventListener("change", (e) => {
-    groupFilter = e.target.value;
-    page = 1;
-    renderAnomalyRows();
-  });
-
-  container.addEventListener("click", async (e) => {
-    const toggleBtn = e.target.closest(".cluster-toggle");
-    if (toggleBtn) {
-      const clusterId = Number(toggleBtn.dataset.clusterId);
-      const membersRow = container.querySelector(`[data-cluster-members="${clusterId}"]`);
-      if (membersRow.hidden) {
-        if (!loadedMembersByCluster.has(clusterId)) {
-          const membersBody = container.querySelector(`#cluster-members-${clusterId}`);
-          membersBody.innerHTML = `<tr><td colspan="6" class="empty-state">Loading…</td></tr>`;
-          membersRow.hidden = false;
-          const res = await api.mlFindingClusterMembers(clusterId);
-          loadedMembersByCluster.set(clusterId, res.members);
-          membersBody.innerHTML = clusterMembersHtml(res.members);
-          const noteEl = container.querySelector(`#cluster-members-note-${clusterId}`);
-          if (noteEl && res.total > res.members.length) {
-            noteEl.textContent = `Showing ${res.members.length} of ${res.total} finding(s).`;
-          }
-        }
-        membersRow.hidden = false;
-        toggleBtn.textContent = "Hide members ▴";
-      } else {
-        membersRow.hidden = true;
-        toggleBtn.textContent = "View members ▾";
-      }
-      return;
-    }
-
-    const findingBtn = e.target.closest(".cluster-finding-link");
-    if (findingBtn) {
-      const members = [...loadedMembersByCluster.values()].flat();
-      const finding = members.find((f) => f.id === findingBtn.dataset.findingId);
-      if (finding) openFindingDetail(finding);
-    }
-  });
+  $("#ml-refit").addEventListener("click", async () => { $("#ml-refit").disabled = true; try { await load(); head(); show(); toast("Models refit on the current data.", { tone: "good" }); } catch (er) { toast(er.message, { tone: "bad" }); } $("#ml-refit").disabled = false; });
+  wireTabBar($("#ml-tabs"), (id) => { S.tab = id; show(); });
+  pageActions([{ label: "ML insights: refit models", run: () => $("#ml-refit").click() }, ...TABS.map(([id, l]) => ({ label: `ML insights: ${l}`, run: () => { S.tab = id; show(); } }))]);
+  pageKeys({ 1: () => { S.tab = "anomalies"; show(); }, 2: () => { S.tab = "clusters"; show(); }, 3: () => { S.tab = "method"; show(); } });
+  try { await load(); } catch (er) { body().innerHTML = failState(er, "ML insights could not be computed"); return; }
+  if (!alive) return;
+  head(); show();
 }
