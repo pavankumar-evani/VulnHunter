@@ -119,6 +119,7 @@ from remediation.validation import playbook_lint  # noqa: E402
 from remediation.verification import closed_loop  # noqa: E402
 from remediation.audit import ai_usage_log  # noqa: E402
 from remediation.config import ai_governance  # noqa: E402
+from remediation.config import policy_preview, priority_engine, remediation_policy_engine  # noqa: E402
 from remediation.connectors.active_directory_connector import ActiveDirectoryConnector  # noqa: E402
 from remediation.connectors.axonius_connector import AxoniusConnector  # noqa: E402
 from remediation.connectors.cortex_xsiam_connector import CortexXsiamConnector  # noqa: E402
@@ -908,6 +909,18 @@ def api_notifications():
     return {"notifications": dashboard_data.build_notifications(scored)}
 
 
+def _audit_policy_save(user, action, old_text, new_text, with_diff=True):
+    """One audit-trail row for a policy file save: who, what changed (line counts, and the changed lines for files that hold no personal data).
+    The policy studios show these rows as the page's history."""
+    import difflib
+    old_lines, new_lines = (old_text or "").splitlines(), (new_text or "").splitlines()
+    diff = [ln for ln in difflib.unified_diff(old_lines, new_lines, lineterm="", n=0) if not ln.startswith(("---", "+++", "@@"))]
+    details = {"added": sum(1 for ln in diff if ln.startswith("+")), "removed": sum(1 for ln in diff if ln.startswith("-")), "lines": len(new_lines)}
+    if with_diff:
+        details["diff"] = "\n".join(diff)[:3000]
+    activity_log.record_activity(user["email"], action, None, details)
+
+
 @app.get("/api/priority-rules")
 def api_get_priority_rules():
     return {"rules_text": dashboard_data.load_priority_rules_text()}
@@ -918,9 +931,11 @@ class PriorityRulesBody(BaseModel):
 
 
 @app.post("/api/priority-rules")
-def api_save_priority_rules(body: PriorityRulesBody, user: dict = Depends(rbac.require_admin)):  # noqa: ARG001
+def api_save_priority_rules(body: PriorityRulesBody, user: dict = Depends(rbac.require_admin)):
     try:
+        before = dashboard_data.load_priority_rules_text()
         dashboard_data.save_priority_rules_text(body.rules_text)
+        _audit_policy_save(user, "policy.priority_rules.save", before, body.rules_text)
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=400, detail=f"Not saved - invalid YAML: {exc}") from exc
     return {
@@ -939,12 +954,49 @@ class RemediationPolicyBody(BaseModel):
 
 
 @app.post("/api/remediation-policy")
-def api_save_remediation_policy(body: RemediationPolicyBody, user: dict = Depends(rbac.require_admin)):  # noqa: ARG001
+def api_save_remediation_policy(body: RemediationPolicyBody, user: dict = Depends(rbac.require_admin)):
     try:
+        before = dashboard_data.load_remediation_policy_text()
         dashboard_data.save_remediation_policy_text(body.rules_text)
+        _audit_policy_save(user, "policy.remediation_policy.save", before, body.rules_text)
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=400, detail=f"Not saved - invalid YAML: {exc}") from exc
     return {"message": "Remediation policy saved. The live queue now reflects these cadence/approval/window rules."}
+
+
+def _parse_candidate_rules(text, problems_fn):
+    """Parse an unsaved rules document for a preview; a document the engine could not use is a 400 that says why, never a crash."""
+    try:
+        rules = yaml.safe_load(text) or {}
+    except yaml.YAMLError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid YAML: {exc}") from exc
+    problems = problems_fn(rules)
+    if problems:
+        raise HTTPException(status_code=400, detail="; ".join(problems[:6]))
+    return rules
+
+
+@app.post("/api/priority-rules/preview")
+def api_preview_priority_rules(body: PriorityRulesBody):
+    """Read-only: how many current findings would change priority tier, and how SLA breaches would move, if the submitted (unsaved) rules replaced the saved ones.
+    Nothing is written. The policy studio shows this before an administrator saves."""
+    candidate = _parse_candidate_rules(body.rules_text, policy_preview.priority_problems)
+    findings = dashboard_data.load_remediation_findings()
+    try:
+        _, scored_assets = dashboard_data._load_scored_assets()
+        tiers = {row["name"]: row.get("risk_tier") for row in scored_assets}
+    except Exception:  # noqa: BLE001 - the asset tier only refines SLA days; the preview still answers without it
+        tiers = {}
+    return policy_preview.priority_impact(findings, priority_engine.load_rules(), candidate, tiers)
+
+
+@app.post("/api/remediation-policy/preview")
+def api_preview_remediation_policy(body: RemediationPolicyBody):
+    """Read-only: how many current findings would get a different change type, cadence, approval rule or rollout under the submitted (unsaved) policy."""
+    candidate = _parse_candidate_rules(body.rules_text, policy_preview.policy_problems)
+    findings = dashboard_data.load_remediation_findings()
+    ownership = dashboard_data.asset_inventory.load_ownership()
+    return policy_preview.policy_impact(findings, remediation_policy_engine.load_rules(), candidate, ownership)
 
 
 @app.get("/api/remediation-approvals")
@@ -1159,9 +1211,11 @@ class ExploitCriteriaRulesBody(BaseModel):
 
 
 @app.post("/api/exploit-criteria")
-def api_save_exploit_criteria(body: ExploitCriteriaRulesBody, user: dict = Depends(rbac.require_admin)):  # noqa: ARG001
+def api_save_exploit_criteria(body: ExploitCriteriaRulesBody, user: dict = Depends(rbac.require_admin)):
     try:
+        before = dashboard_data.load_exploit_criteria_rules_text()
         dashboard_data.save_exploit_criteria_rules_text(body.rules_text)
+        _audit_policy_save(user, "policy.exploit_criteria.save", before, body.rules_text)
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=400, detail=f"Not saved - invalid YAML: {exc}") from exc
     return {
@@ -1204,9 +1258,11 @@ class ReportScheduleBody(BaseModel):
 
 
 @app.post("/api/report-schedule")
-def api_save_report_schedule(body: ReportScheduleBody, user: dict = Depends(rbac.require_admin)):  # noqa: ARG001
+def api_save_report_schedule(body: ReportScheduleBody, user: dict = Depends(rbac.require_admin)):
     try:
+        before = dashboard_data.load_report_schedule_text()
         dashboard_data.save_report_schedule_text(body.rules_text)
+        _audit_policy_save(user, "policy.report_schedule.save", before, body.rules_text, with_diff=False)
     except yaml.YAMLError as exc:
         raise HTTPException(status_code=400, detail=f"Not saved - invalid YAML: {exc}") from exc
     return {"message": "Report schedule saved."}
@@ -2083,10 +2139,20 @@ def api_openvas_scan_import(body: OpenVasScanImportBody, request: Request):
 
 
 @app.get("/api/run")
-def api_run_get():
+def api_run_get(request: Request):
+    allowance = {"limit": None, "used_today": None}
+    try:
+        user = rbac.get_current_user(request)
+        if user:
+            exceeded, limit, used = ai_usage_log.would_exceed_limit(user["email"], ai_governance.load_governance())
+            allowance = {"limit": limit, "used_today": used if limit is not None else None, "exceeded": bool(exceeded)}
+    except Exception:  # noqa: BLE001 - the allowance is informational; the run page works without it
+        pass
     return {
         "audit_log": dashboard_data.load_cli_audit_log_summaries(),
         "default_budget": cli.DEFAULT_MAX_BUDGET_USD,
+        "max_budget": 500,
+        "ai_allowance": allowance,
     }
 
 
