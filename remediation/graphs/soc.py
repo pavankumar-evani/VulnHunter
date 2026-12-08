@@ -16,6 +16,13 @@ DESCRIPTION = "Alerts, the entities and techniques they share, the cases that co
 _SEV = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "informational": "info", "info": "info"}
 
 
+def _tid(t):
+    """A technique as an upper-case id. Cases and hunts can store it as {"ID": ..., "NAME": ...} or {"id": ...} as well as a plain string."""
+    if isinstance(t, dict):
+        t = t.get("ID") or t.get("id") or t.get("technique_id") or ""
+    return str(t).strip().upper()
+
+
 def _sev(s):
     return _SEV.get(str(s or "").strip().lower())
 
@@ -90,7 +97,7 @@ def build(engine=None, findings=None, **context):
         g.node(cid, c["title"][:60], "case", sev=_sev(c["severity"]), href="/soc",
                meta={"priority": c["priority"], "status": c["status"], "tier": c["tier"], "severity": c["severity"]})
         for t in c.get("techniques") or []:
-            t = str(t).strip().upper()
+            t = _tid(t)
             if t:
                 g.node(f"technique:{t}", t, "technique", href="/hunting?tab=proposals")
                 g.edge(cid, f"technique:{t}", "tagged")
@@ -98,13 +105,13 @@ def build(engine=None, findings=None, **context):
         if case_id in case_ids and alert_id in alert_ids:
             g.edge(f"case:{case_id}", f"alert:{alert_id}", "contains")
     present = set(entity_alerts) | {f"technique:{(a.get('technique') or '').strip().upper()}" for a in alerts if a.get("technique")}
-    present |= {f"technique:{str(t).strip().upper()}" for c in cases for t in c.get("techniques") or [] if str(t).strip()}
+    present |= {f"technique:{_tid(t)}" for c in cases for t in c.get("techniques") or [] if _tid(t)}
     for h in hunts:
         hid = f"hunt:{h['id']}"
         links = []
         for t in h.get("techniques") or []:
-            nid = f"technique:{str(t).strip().upper()}"
-            if nid in present:
+            nid = f"technique:{_tid(t)}"
+            if _tid(t) and nid in present:
                 links.append((nid, "hunts"))
         for asset in h.get("assets") or []:
             nid = f"host:{str(asset).strip().lower()}"
