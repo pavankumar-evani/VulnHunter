@@ -29,6 +29,7 @@ core:
   - /api/notifications
   - /api/events
   - /api/support
+  - /api/onboarding
   - /api/teams
   - /api/assignable-users
   - /api/directory

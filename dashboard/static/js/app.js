@@ -18,6 +18,7 @@ import { initIdleTimeout } from "./idleTimeout.js";
 import { initCommandPalette, recordVisit } from "./commandPalette.js";
 import { runCleanups, pageSkeleton, errorBoundaryHtml, initShortcuts } from "./ui.js";
 import { live } from "./live.js";
+import { initShell, shellAfterSidebar, shellAfterPage } from "./shell.js";
 
 const routes = [
   { pattern: /^\/$/, load: () => import("./pages/overview.js") },
@@ -165,6 +166,7 @@ async function renderRoute() {
   } else {
     await loadLicense();
     renderSidebar(pathname, window.location.search);
+    shellAfterSidebar();
     // A page of a module the licence does not cover is not opened; say so instead of showing a page whose data calls would all be refused.
     const owner = findModule(pathname, window.location.search);
     if (owner && !isLicensed(owner.id)) {
@@ -190,6 +192,7 @@ async function renderRoute() {
     if (gen !== renderGen) return; // navigated elsewhere while the module loaded
     const heading = typeof mod.title === "function" ? mod.title(...matched.params) : mod.title;
     titleEl.textContent = heading;
+    shellAfterPage(pathname, window.location.search, heading);
     document.title = `${heading} · Quanta`;
     appEl.innerHTML = "";
     const cleanup = (await mod.render(appEl, ...matched.params)) || null;
@@ -237,4 +240,5 @@ initEnvBanner();
 initIdleTimeout();
 initCommandPalette();
 initShortcuts();
+initShell();
 renderRoute();

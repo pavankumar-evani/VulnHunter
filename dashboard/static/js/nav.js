@@ -199,6 +199,8 @@ function isActive(item, currentPath, currentSearch) {
 export function findModule(currentPath, currentSearch) {
   const all = (g) => [...g.items, ...(g.connectors || [])];
   const mods = MODULES();
+  // The overview of a module opens that module even when it has no "Module overview" item of its own (Administration has none).
+  if (currentPath === "/capabilities") { const area = new URLSearchParams(currentSearch).get("area"); const byArea = mods.find((g) => g.id === area); if (byArea) return byArea; }
   return mods.find((g) => all(g).some((i) => isActive(i, currentPath, currentSearch)))
     || mods.find((g) => all(g).some((i) => !i.path.startsWith("/capabilities") && splitItemPath(i.path).pathname === currentPath));
 }

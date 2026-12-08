@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -76,7 +76,7 @@ jobs:
         run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - name: Build and push
         id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -90,7 +90,7 @@ jobs:
             BUILD_SHA=${{ github.sha }}
             BUILD_TIME=${{ steps.bt.outputs.time }}
       - name: Attest the image
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/quanta
           subject-digest: ${{ steps.push.outputs.digest }}
@@ -106,7 +106,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Cluster access
         env:
           KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
@@ -120,7 +120,7 @@ jobs:
           mkdir -p release-record
           helm get values quanta -n quanta-dev -o yaml > release-record/values-before.yaml
           helm history quanta -n quanta-dev -o json > release-record/history-before.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-record-dev
           path: release-record
@@ -143,7 +143,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Cluster access
         env:
           KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
@@ -157,7 +157,7 @@ jobs:
           mkdir -p release-record
           helm get values quanta -n quanta-test -o yaml > release-record/values-before.yaml
           helm history quanta -n quanta-test -o json > release-record/history-before.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-record-test
           path: release-record
@@ -190,7 +190,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Cluster access
         env:
           KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
@@ -203,7 +203,7 @@ jobs:
           mkdir -p release-record
           helm get values quanta -n quanta-prod -o yaml > release-record/values-before.yaml
           helm history quanta -n quanta-prod -o json > release-record/history-before.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-record-prod
           path: release-record

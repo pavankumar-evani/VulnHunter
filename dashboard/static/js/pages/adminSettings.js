@@ -1,165 +1,33 @@
-// Admin Settings: the one place an admin configures things that affect every user of
-// this app - which model every real Claude Code call should use, an optional per-user
-// daily token cap (enforced server-side, see dashboard/app.py's _enforce_ai_usage_limit),
-// and real per-user AI usage/cost. Deliberately does NOT try to expose SMTP/session-
-// secret/storage-limit-style settings as editable here - those are real environment
-// variables this running web process can't safely rewrite for itself; they're shown
-// read-only (from the same /api/status every page's footer already uses) so an admin
-// can see what's configured without a false "edit this from the UI" promise.
+// Admin Settings: the one place an administrator configures what affects every user - which real Claude Code model to use, an optional per-user daily token cap
+// (enforced server-side before a call is made), plus real recorded usage and cost per user and read-only system health. Settings are grouped, searchable, and
+// every save goes through a "review the change" step that shows exactly what will differ and says honestly whether the change is audit-logged.
+//
+// Deliberately does NOT expose SMTP, the session secret, SSO or storage limits as editable: those are environment variables this running web process cannot
+// safely rewrite for itself. They are shown read-only with the exact variable to set, and never with a value.
 import { api } from "../api.js";
 import { escapeHtml, flash } from "../dom.js";
 import { getCurrentUser } from "../auth.js";
 import { CONNECTORS } from "../adaptorCatalog.js";
+import { onCleanup, kpiTile, mountCounters, dataAgeBadge, mountDataAge, touchDataAge, debounce } from "../ui.js";
+import { modal, copyText } from "../sxKit.js";
+import { pageHead, pageActions, skeletonPage, replaceSearch, meter } from "../mxKit.js";
+import { icon } from "../icons.js";
+import { SETTINGS_INDEX, SETTING_GROUPS, searchSettings, diffGovernance, formatUptime } from "../adminLogic.js";
 
 export const title = "Admin Settings";
 
 const MODEL_LABELS = { sonnet: "Sonnet", opus: "Opus", fable: "Fable" };
+const money = (n) => `$${Number(n || 0).toFixed(4)}`;
 
-function usageRowHtml(email, allTime, today) {
-  const at = allTime || { call_count: 0, total_tokens: 0, total_cost_usd: 0, unknown_cost_calls: 0 };
-  const td = today || { total_tokens: 0 };
-  return `
-    <tr>
-      <td>${escapeHtml(email)}</td>
-      <td>${at.call_count}</td>
-      <td>${at.total_tokens.toLocaleString()}</td>
-      <td>$${at.total_cost_usd.toFixed(4)}</td>
-      <td>${td.total_tokens.toLocaleString()}</td>
-      <td>${at.unknown_cost_calls ? `<span class="badge badge-medium" data-tooltip="A response came back but this app couldn't find usage figures in it - see ai_usage_log.py">${at.unknown_cost_calls}</span>` : `<span class="muted">0</span>`}</td>
-    </tr>`;
-}
-
-function overrideRowHtml(email, limit) {
-  return `
-    <tr data-override-email="${escapeHtml(email)}">
-      <td>${escapeHtml(email)}</td>
-      <td>${limit === null ? "Unlimited" : limit.toLocaleString()}</td>
-      <td><button type="button" class="link-button" data-remove-override="${escapeHtml(email)}">Remove</button></td>
-    </tr>`;
-}
-
-function formatUptime(seconds) {
-  const s = Math.floor(seconds);
-  const days = Math.floor(s / 86400);
-  const hours = Math.floor((s % 86400) / 3600);
-  const mins = Math.floor((s % 3600) / 60);
-  if (days > 0) return `${days}d ${hours}h`;
-  if (hours > 0) return `${hours}h ${mins}m`;
-  return `${mins}m ${s % 60}s`;
-}
-
-function timeAgo(isoString) {
-  if (!isoString) return "never";
-  const ms = Date.now() - new Date(isoString).getTime();
-  const mins = Math.round(ms / 60000);
+function timeAgo(iso) {
+  if (!iso) return "never";
+  const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
   if (mins < 1) return "just now";
   if (mins < 60) return `${mins}m ago`;
-  const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return `${Math.round(hours / 24)}d ago`;
+  const h = Math.round(mins / 60);
+  return h < 24 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
 }
-
-// Real, honest facts only: exists/last-modified/record-count for each gitignored
-// runtime data store /api/status actually reads from disk. No fabricated "connected"
-// state - a store that has never been written to just says so.
-function dataStoreRowHtml(label, fact) {
-  if (!fact.exists) {
-    return `<tr><td>${escapeHtml(label)}</td><td colspan="2" class="muted">Not created yet (no data written)</td></tr>`;
-  }
-  return `
-    <tr>
-      <td>${escapeHtml(label)}</td>
-      <td>${fact.record_count === null ? `<span class="badge badge-medium" data-tooltip="${escapeHtml(fact.error || "")}">Unreadable</span>` : `${fact.record_count.toLocaleString()} record(s)`}</td>
-      <td>${timeAgo(fact.last_modified)}</td>
-    </tr>`;
-}
-
-// Connector/adaptor health, reusing adaptorCatalog.js's own live/reference status -
-// one definition of "what's actually wired up," not a second copy that could drift.
-// "Live" means a real dashboard page with a working preview/send form exists; none of
-// them store credentials server-side (each call takes credentials fresh from the
-// request), so there is nothing persistent to health-ping from here - the honest
-// on-demand test is the "Open ->" link into that connector's own preview form.
-function connectorHealthHtml() {
-  const live = CONNECTORS.filter((c) => c.status === "live");
-  const reference = CONNECTORS.filter((c) => c.status === "reference");
-  return `
-    <p class="filter-count" style="margin:-4px 0 8px">
-      <strong>${live.length}</strong> connector(s) have a real, working preview/send
-      form wired into this dashboard; <strong>${reference.length}</strong> more are
-      catalogued (real API/auth facts) but not yet wired to a page. None store
-      credentials server-side - test a live connector from its own page, where you
-      enter credentials fresh each time.
-    </p>
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead><tr><th>Connector</th><th>Category</th><th>Status</th><th></th></tr></thead>
-        <tbody>
-          ${live.map((c) => `
-            <tr>
-              <td>${escapeHtml(c.label)}</td>
-              <td>${escapeHtml(c.category)}</td>
-              <td><span class="badge badge-low">Wired</span></td>
-              <td><a href="/adaptors?connector=${encodeURIComponent(c.key)}" data-link>Open →</a></td>
-            </tr>`).join("")}
-        </tbody>
-      </table>
-    </div>
-    <details style="margin-top:10px">
-      <summary>${reference.length} reference-only connectors (not yet wired)</summary>
-      <div class="table-scroll" style="margin-top:8px">
-        <table class="data-table">
-          <thead><tr><th>Connector</th><th>Category</th></tr></thead>
-          <tbody>
-            ${reference.map((c) => `<tr><td>${escapeHtml(c.label)}</td><td>${escapeHtml(c.category)}</td></tr>`).join("")}
-          </tbody>
-        </table>
-      </div>
-    </details>`;
-}
-
-function budgetSectionHtml(budget) {
-  const row = (label, r) => `
-    <tr>
-      <td>${label}</td>
-      <td>${r.call_count}</td>
-      <td>${r.total_tokens.toLocaleString()}</td>
-      <td>$${r.total_cost_usd.toFixed(4)}</td>
-      <td>${r.unknown_cost_calls ? `<span class="badge badge-medium">${r.unknown_cost_calls}</span>` : `<span class="muted">0</span>`}</td>
-    </tr>`;
-  return `
-    <p class="filter-count" style="margin:-4px 0 8px">
-      There is no subscription/invoice system in this app - the only real dollar
-      figures are actual Claude API spend, aggregated below from every recorded call,
-      and the real per-call spend cap (<code>--max-budget-usd</code>) this app passes
-      to every Claude Code invocation.
-    </p>
-    <div class="kpi-grid" style="margin-bottom:14px">
-      <div class="kpi-card">
-        <div class="kpi-value" style="font-size:1.3rem">$${budget.max_cost_usd_per_call.toFixed(2)}</div>
-        <div class="kpi-label">Spend cap per AI call</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-value" style="font-size:1.3rem">$${budget.today.total_cost_usd.toFixed(4)}</div>
-        <div class="kpi-label">Spent today, all users</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-value" style="font-size:1.3rem">$${budget.all_time.total_cost_usd.toFixed(4)}</div>
-        <div class="kpi-label">Spent all-time, all users</div>
-      </div>
-    </div>
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead><tr><th>Window</th><th>Calls</th><th>Tokens</th><th>Cost</th><th>Unknown-usage calls</th></tr></thead>
-        <tbody>
-          ${row("Today", budget.today)}
-          ${row("Last 7 days", budget.last_7_days)}
-          ${row("Last 30 days", budget.last_30_days)}
-          ${row("All-time", budget.all_time)}
-        </tbody>
-      </table>
-    </div>`;
-}
+const pill = (text, tone = "") => `<span class="ad-pill${tone ? ` ad-pill-${tone}` : ""}">${escapeHtml(text)}</span>`;
 
 export async function render(container) {
   const user = await getCurrentUser(true);
@@ -169,241 +37,156 @@ export async function render(container) {
     return;
   }
   if (user.role !== "admin") {
-    container.innerHTML = `
-      <div class="callout callout-warn">
-        Admins only - this page configures AI model policy and token limits that affect
-        every user of this app. Signed in as <strong>${escapeHtml(user.email)}</strong>
-        (role: ${escapeHtml(user.role)}).
-      </div>`;
+    container.innerHTML = `<div class="ad-note ad-note-warn" role="note"><strong>Administrators only.</strong> This page configures AI model policy and token limits that affect every user.
+      Signed in as <strong>${escapeHtml(user.email)}</strong> (role: ${escapeHtml(user.role)}).</div>`;
     return;
   }
+  container.innerHTML = skeletonPage(4);
+  let alive = true;
+  onCleanup(() => { alive = false; });
 
-  container.innerHTML = `<div class="empty-state">Loading…</div>`;
-  const [governance, usageData, status] = await Promise.all([
-    api.getAiGovernance(), api.aiUsage(), api.status(),
+  let governance; let usageData; let status; let oidc = { enabled: false };
+  async function load() {
+    [governance, usageData, status] = await Promise.all([api.getAiGovernance(), api.aiUsage(), api.status()]);
+    try { oidc = await api.authOidcConfig(); } catch { oidc = { enabled: false }; }
+  }
+  try { await load(); } catch (err) { container.innerHTML = `<div class="ad-note ad-note-warn" role="alert">Could not load settings: ${escapeHtml(err.message)}</div>`; return; }
+  if (!alive) return;
+
+  // The editable draft. "saved" is what the server has; the change preview is the difference.
+  let draft = JSON.parse(JSON.stringify({ default_model: governance.default_model || null, daily_token_limit_per_user: governance.daily_token_limit_per_user ?? null, per_user_overrides: governance.per_user_overrides || {} }));
+  const saved = () => ({ default_model: governance.default_model || null, daily_token_limit_per_user: governance.daily_token_limit_per_user ?? null, per_user_overrides: governance.per_user_overrides || {} });
+  let query = new URLSearchParams(window.location.search).get("q") || "";
+
+  const sections = {
+    ai: () => {
+      const dirty = diffGovernance(saved(), draft).length;
+      const ov = Object.entries(draft.per_user_overrides);
+      return `<form id="ad-ai-form" novalidate>
+        <div class="ad-form">
+          <label class="ad-field" data-setting="model">AI model
+            <select name="default_model"><option value="">No preference (Claude Code's own default)</option>${Object.entries(MODEL_LABELS).map(([v, l]) => `<option value="${v}"${draft.default_model === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+            <small>Passed as Claude Code's <code>--model</code> to every AI Assist, trend analysis, code scan and remediation call. "No preference" omits the flag.</small></label>
+          <label class="ad-field" data-setting="limit">Default daily token limit per user
+            <input type="number" name="daily_token_limit_per_user" min="0" step="1000" placeholder="Unlimited" value="${draft.daily_token_limit_per_user ?? ""}">
+            <small>Checked on the server before every real AI call; a user over the limit gets a 429 instead of a call. Blank means unlimited.</small></label>
+        </div>
+        <h4 data-setting="overrides">Per-user overrides</h4>
+        <p class="ui-muted">An override takes precedence over the default limit for that one person.</p>
+        ${ov.length ? `<div class="ad-tablewrap"><table class="ad-table"><caption class="ui-sr">Per-user token overrides</caption><thead><tr><th>User</th><th class="num">Daily limit (tokens)</th><th><span class="ui-sr">Remove</span></th></tr></thead><tbody>
+          ${ov.map(([e, l]) => `<tr><td>${escapeHtml(e)}</td><td class="num">${l === null ? "Unlimited" : l.toLocaleString()}</td><td><button type="button" class="ui-btn ui-btn-ghost" data-rm="${escapeHtml(e)}">Remove</button></td></tr>`).join("")}</tbody></table></div>` : `<p class="ui-muted">No overrides: everyone uses the default limit.</p>`}
+        <div class="ad-inline"><label class="ad-field">User email<input type="email" name="ov_email" placeholder="user@example.com"></label>
+          <label class="ad-field">Daily limit<input type="number" name="ov_limit" min="0" step="1000"></label>
+          <button type="button" class="ui-btn ui-btn-ghost" id="ad-ov-add">Add or update</button></div>
+        <div class="ad-savebar" role="status"><span>${dirty ? `${dirty} unsaved change${dirty === 1 ? "" : "s"}` : "No unsaved changes"}</span>
+          <button type="button" class="ui-btn ui-btn-ghost" id="ad-ai-reset"${dirty ? "" : " disabled"}>Discard</button>
+          <button type="submit" class="ui-btn"${dirty ? "" : " disabled"}>Review and save</button></div></form>`;
+    },
+    usage: () => {
+      const users = [...new Set([...Object.keys(usageData.all_time_by_user), ...Object.keys(usageData.today_by_user)])].sort();
+      const b = usageData.budget;
+      const row = (label, r) => `<tr><td>${label}</td><td class="num">${r.call_count}</td><td class="num">${r.total_tokens.toLocaleString()}</td><td class="num">${money(r.total_cost_usd)}</td><td class="num">${r.unknown_cost_calls || 0}</td></tr>`;
+      return `<div class="ad-kpis">${kpiTile({ label: "Spend cap per AI call", value: b.max_cost_usd_per_call, decimals: 2, suffix: " USD", hint: "The --max-budget-usd value passed to every Claude Code call." })}
+        ${kpiTile({ label: "Spent today", value: b.today.total_cost_usd, decimals: 4, suffix: " USD" })}${kpiTile({ label: "Spent all time", value: b.all_time.total_cost_usd, decimals: 4, suffix: " USD" })}</div>
+        <p class="ui-muted">Every figure comes from Quanta's own recorded calls; nothing is estimated. "Unknown usage" is a real call whose response had no figures Quanta could find; it is never counted as zero cost.</p>
+        <div class="ad-tablewrap"><table class="ad-table"><caption>Spend by window</caption><thead><tr><th>Window</th><th class="num">Calls</th><th class="num">Tokens</th><th class="num">Cost</th><th class="num">Unknown usage</th></tr></thead><tbody>
+          ${row("Today", b.today)}${row("Last 7 days", b.last_7_days)}${row("Last 30 days", b.last_30_days)}${row("All time", b.all_time)}</tbody></table></div>
+        <h4>By user</h4>${users.length ? `<div class="ad-tablewrap"><table class="ad-table"><caption class="ui-sr">AI usage by user</caption><thead><tr><th>User</th><th class="num">Calls</th><th class="num">Tokens</th><th class="num">Cost</th><th class="num">Tokens today</th><th class="num">Unknown</th></tr></thead><tbody>
+          ${users.map((e) => { const at = usageData.all_time_by_user[e] || { call_count: 0, total_tokens: 0, total_cost_usd: 0, unknown_cost_calls: 0 }; const td = usageData.today_by_user[e] || { total_tokens: 0 };
+            return `<tr><td>${escapeHtml(e)}</td><td class="num">${at.call_count}</td><td class="num">${at.total_tokens.toLocaleString()}</td><td class="num">${money(at.total_cost_usd)}</td><td class="num">${td.total_tokens.toLocaleString()}</td><td class="num">${at.unknown_cost_calls || 0}</td></tr>`; }).join("")}</tbody></table></div>` : `<p class="ui-muted">No real AI calls recorded yet.</p>`}`;
+    },
+    system: () => {
+      const ds = status.data_stores || {};
+      const store = (label, f) => (!f || !f.exists ? `<tr><td>${label}</td><td colspan="2" class="ui-muted">Not created yet (nothing written)</td></tr>` : `<tr><td>${label}</td><td class="num">${f.record_count === null ? pill("Unreadable", "bad") : `${f.record_count.toLocaleString()} record(s)`}</td><td>${timeAgo(f.last_modified)}</td></tr>`);
+      return `<div class="ad-kpis">
+        ${kpiTile({ label: "Overall status", value: String(status.status).toUpperCase(), tone: status.status === "ok" ? "good" : "bad" })}
+        ${kpiTile({ label: "Uptime (this process)", value: formatUptime(status.uptime_seconds) })}
+        ${kpiTile({ label: "Notification scheduler", value: status.notification_scheduler_alive ? "Running" : "Stopped", tone: status.notification_scheduler_alive ? "good" : "bad" })}
+        ${kpiTile({ label: "Threat intel (KEV and EPSS)", value: status.threat_intel && status.threat_intel.available ? "Available" : "Unavailable", tone: status.threat_intel && status.threat_intel.available ? "good" : "warn" })}</div>
+        ${status.remediation_findings_error ? `<div class="ad-note ad-note-warn" role="alert">Findings file error: ${escapeHtml(status.remediation_findings_error)}</div>` : ""}
+        ${status.environment ? `<p class="ui-muted">Environment: <strong>${escapeHtml(status.environment.environment || "unknown")}</strong> &middot; version ${escapeHtml(String(status.app_version || status.environment.version || ""))}</p>` : ""}
+        <div class="ad-tablewrap"><table class="ad-table"><caption>Data store freshness</caption><thead><tr><th>Store</th><th class="num">Size</th><th>Last written</th></tr></thead><tbody>
+          ${store("Exceptions", ds.exceptions)}${store("Remediation approvals", ds.remediation_approvals)}${store("Activity log", ds.activity_log)}${store("AI usage log", ds.ai_usage_log)}</tbody></table></div>`;
+    },
+    env: () => {
+      const rows = [
+        ["smtp", "SMTP (scheduled reports and alerts)", status.smtp_configured, status.smtp_configured ? "Configured" : "Not configured: reports and alerts are previewed, never sent"],
+        ["secret", "Session secret", status.session_secret_configured, status.session_secret_configured ? "Set" : "Random per process: every restart signs everyone out"],
+        ["sso", "Single sign-on (OIDC)", !!oidc.enabled, oidc.enabled ? `Configured (${oidc.provider_name || "provider"})` : "Not configured: the SSO button is hidden, local sign-in works"],
+      ];
+      const reads = SETTINGS_INDEX.find((s) => s.id === "reads");
+      return `<p class="ui-muted">These are environment variables on the server. Quanta shows whether each is set, never its value, and cannot change them from here. Set them where the server is deployed, then restart.</p>
+        <ul class="ad-envlist">${rows.map(([id, label, ok, note]) => { const s = SETTINGS_INDEX.find((x) => x.id === id); return `<li data-setting="${id}"><span class="ad-dot ${ok ? "ad-dot-good" : "ad-dot-warn"}" aria-hidden="true"></span><div><strong>${escapeHtml(label)}</strong> ${pill(ok ? "Set" : "Not set", ok ? "good" : "warn")}<div class="ui-muted">${escapeHtml(note)}</div><code>${escapeHtml(s.env)}</code> <button type="button" class="ad-copy" data-copy="${escapeHtml(s.env)}" aria-label="Copy variable names for ${escapeHtml(label)}">Copy names</button></div></li>`; }).join("")}
+        <li data-setting="reads"><span class="ad-dot" aria-hidden="true"></span><div><strong>${escapeHtml(reads.label)}</strong><div class="ui-muted">Controlled by an environment variable. With it off, any read route answers without a login unless production mode is on.</div><code>${escapeHtml(reads.env)}</code> <button type="button" class="ad-copy" data-copy="${escapeHtml(reads.env)}" aria-label="Copy variable name">Copy name</button></div></li></ul>`;
+    },
+    connectors: () => {
+      const liveC = CONNECTORS.filter((c) => c.status === "live"); const ref = CONNECTORS.filter((c) => c.status === "reference");
+      return `<p class="ui-muted"><strong>${liveC.length}</strong> connector(s) have a working preview or send form in this dashboard; <strong>${ref.length}</strong> more are catalogued but not wired to a page. Credentials are stored encrypted on <a href="/connections" data-link>Connections</a>, or entered fresh on each connector's page.</p>
+        ${meter(CONNECTORS.length ? liveC.length / CONNECTORS.length : 0, { label: `${liveC.length} of ${CONNECTORS.length} connectors wired` })}
+        <div class="ad-tablewrap"><table class="ad-table"><caption class="ui-sr">Wired connectors</caption><thead><tr><th>Connector</th><th>Category</th><th>Status</th><th><span class="ui-sr">Open</span></th></tr></thead><tbody>
+        ${liveC.map((c) => `<tr><td>${escapeHtml(c.label)}</td><td>${escapeHtml(c.category)}</td><td>${pill("Wired", "good")}</td><td><a href="/adaptors?connector=${encodeURIComponent(c.key)}" data-link>Open</a></td></tr>`).join("")}</tbody></table></div>
+        <details class="ad-details"><summary>${ref.length} reference-only connectors (not yet wired)</summary><ul class="ad-cols">${ref.map((c) => `<li>${escapeHtml(c.label)} <span class="ui-muted">${escapeHtml(c.category)}</span></li>`).join("")}</ul></details>`;
+    },
+    people: () => `<p>Accounts, roles, teams and ownership live on <a href="/admin/people" data-link><strong>People</strong></a>. Finding assignments are worked from <a href="/assignments" data-link>Assignments</a>, and the workload picture is on <a href="/ownership" data-link>Ownership Analytics</a>.</p>
+      <p class="ui-muted">Role changes and team assignments are not written to the Activity Log in this build.</p>`,
+  };
+
+  function paint() {
+    if (!alive) return;
+    const hits = searchSettings(SETTINGS_INDEX, query);
+    const shown = new Set(hits.map((h) => h.group));
+    container.innerHTML = `
+      ${pageHead({ title: "Admin Settings", sub: "Model policy, token limits, usage and cost, and the state of the server. Search a setting by name, variable or what it does.", rightHtml: `${dataAgeBadge(Date.now())}<button type="button" class="ui-btn ui-btn-ghost" id="ad-refresh">Refresh</button>` })}
+      <div class="ad-bar"><label class="ad-search ad-grow"><span class="ui-sr">Search settings</span>${icon("search", 15)}<input type="search" id="ad-sq" placeholder="Search settings, e.g. smtp, tokens, session" value="${escapeHtml(query)}" autocomplete="off"></label>
+        <span class="ui-muted" role="status" id="ad-sq-n">${query ? `${hits.length} setting${hits.length === 1 ? "" : "s"} match` : `${SETTINGS_INDEX.length} settings in ${SETTING_GROUPS.length} groups`}</span></div>
+      <div class="ad-split ad-split-settings">
+        <nav class="ad-toc" aria-label="Setting groups">${SETTING_GROUPS.map((g) => `<a href="#ad-g-${g.id}"${shown.has(g.id) ? "" : ' class="ad-dim"'}>${escapeHtml(g.label)}</a>`).join("")}</nav>
+        <div class="ad-main">${SETTING_GROUPS.filter((g) => shown.has(g.id)).map((g) => `<section class="ad-card" id="ad-g-${g.id}" aria-labelledby="ad-h-${g.id}"><h3 id="ad-h-${g.id}">${escapeHtml(g.label)}</h3>${sections[g.id]()}</section>`).join("") ||
+          `<div class="ui-empty"><h3>No setting matches "${escapeHtml(query)}"</h3><p>Try a variable name such as SMTP_HOST, or a word like tokens, cost or health.</p></div>`}</div></div>`;
+    mountCounters(container); mountDataAge(container);
+    wire();
+  }
+
+  function wire() {
+    const q = container.querySelector("#ad-sq");
+    q.addEventListener("input", debounce((e) => { query = e.target.value; replaceSearch(query ? `?q=${encodeURIComponent(query)}` : ""); const pos = e.target.selectionStart; paint(); const n = container.querySelector("#ad-sq"); n.focus(); n.setSelectionRange(pos, pos); }, 180));
+    container.querySelector("#ad-refresh").addEventListener("click", async () => { try { await load(); paint(); touchDataAge(container.querySelector("[data-age-ts]")); flash("Refreshed.", "success"); } catch (err) { flash(err.message, "error"); } });
+    const form = container.querySelector("#ad-ai-form");
+    if (!form) return;
+    form.default_model.addEventListener("change", () => { draft.default_model = form.default_model.value || null; paint(); });
+    form.daily_token_limit_per_user.addEventListener("change", () => { const v = form.daily_token_limit_per_user.value; draft.daily_token_limit_per_user = v === "" ? null : Math.max(0, Number(v)); paint(); });
+    form.querySelector("#ad-ov-add").addEventListener("click", () => {
+      const email = form.ov_email.value.trim(); const limit = form.ov_limit.value;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || limit === "") { flash("Enter a valid email and a limit.", "error"); return; }
+      draft.per_user_overrides = { ...draft.per_user_overrides, [email]: Number(limit) }; paint();
+    });
+    form.addEventListener("click", (e) => { const r = e.target.closest("[data-rm]"); if (r) { const next = { ...draft.per_user_overrides }; delete next[r.dataset.rm]; draft.per_user_overrides = next; paint(); } });
+    form.querySelector("#ad-ai-reset").addEventListener("click", () => { draft = JSON.parse(JSON.stringify(saved())); paint(); });
+    form.addEventListener("submit", async (e) => { e.preventDefault(); await review(); });
+  }
+
+  async function review() {
+    const changes = diffGovernance(saved(), draft);
+    if (!changes.length) return;
+    const audit = SETTINGS_INDEX.find((s) => s.id === "model").audit;
+    const ok = await modal({ title: "Review changes", confirmLabel: "Save changes",
+      description: "These apply to every user on the next real AI call.",
+      body: `<ul class="ad-diff">${changes.map((c) => `<li><strong>${escapeHtml(c.field)}</strong><span class="ad-from">${escapeHtml(c.from)}</span><span aria-hidden="true">&rarr;</span><span class="ad-to">${escapeHtml(c.to)}</span></li>`).join("")}</ul>
+        <p class="ad-note" role="note"><strong>Audit:</strong> ${escapeHtml(audit)}</p>` });
+    if (!ok) return;
+    try {
+      const res = await api.saveAiGovernance(draft);
+      governance = { ...governance, default_model: res.default_model, daily_token_limit_per_user: res.daily_token_limit_per_user, per_user_overrides: res.per_user_overrides || draft.per_user_overrides };
+      draft = JSON.parse(JSON.stringify(saved()));
+      flash("Settings saved.", "success");
+      paint();
+    } catch (err) { flash(err.message, "error"); }
+  }
+
+  container.addEventListener("click", (e) => { const c = e.target.closest("[data-copy]"); if (c) copyText(c.dataset.copy, "Copied"); });
+  pageActions([
+    { label: "Admin settings: search settings", icon: "search", run: () => { const q = container.querySelector("#ad-sq"); if (q) q.focus(); } },
+    { label: "Admin settings: refresh", icon: "rules", run: () => { const b = container.querySelector("#ad-refresh"); if (b) b.click(); } },
   ]);
-
-  let overrides = { ...governance.per_user_overrides };
-
-  function renderOverrides() {
-    const body = container.querySelector("#overrides-body");
-    const rows = Object.entries(overrides);
-    body.innerHTML = rows.length
-      ? rows.map(([email, limit]) => overrideRowHtml(email, limit)).join("")
-      : `<tr><td colspan="3" class="empty-state">No per-user overrides - everyone uses the default limit above.</td></tr>`;
-  }
-
-  function usersUnion() {
-    return [...new Set([...Object.keys(usageData.all_time_by_user), ...Object.keys(usageData.today_by_user)])].sort();
-  }
-
-  container.innerHTML = `
-    <p class="subtitle">
-      Admin-only configuration that affects every user - which real Claude Code model
-      to use, an optional per-user daily token cap (enforced server-side before a real
-      call is made, never trusted from the client), and real recorded usage/cost per
-      user.
-    </p>
-
-    <h2>AI Model Policy</h2>
-    <p class="filter-count" style="margin:-4px 0 8px">
-      Passed as Claude Code's own real <code>--model</code> flag (verified via
-      <code>claude --help</code>) to every AI Assist, AI Trend Analysis, Code Scan
-      (<code>/quanta-scan</code>), and Remediation (<code>/remediate</code>) call this app
-      makes. "No preference" omits the flag entirely - Claude Code picks its own default.
-    </p>
-    <form class="run-form" id="model-form">
-      <label>Model
-        <select name="default_model">
-          <option value="">No preference (Claude Code's own default)</option>
-          ${Object.entries(MODEL_LABELS).map(([value, label]) =>
-            `<option value="${value}" ${governance.default_model === value ? "selected" : ""}>${label}</option>`).join("")}
-        </select>
-      </label>
-      <button type="submit">Save model policy</button>
-    </form>
-
-    <h2 style="margin-top:28px">Daily Token Limits</h2>
-    <p class="filter-count" style="margin:-4px 0 8px">
-      A real, server-side cap (<code>remediation/audit/ai_usage_log.py</code>'s
-      <code>would_exceed_limit()</code>) checked before every real AI call - a user over
-      their limit gets a real 429 rejection instead of the call ever being made. Leave
-      blank for unlimited (the default - opt-in, not a surprise restriction).
-    </p>
-    <form class="run-form" id="limit-form">
-      <label>Default daily limit per user (tokens)
-        <input type="number" name="daily_token_limit_per_user" min="0" step="1000"
-               placeholder="Unlimited" value="${governance.daily_token_limit_per_user ?? ""}">
-      </label>
-      <button type="submit">Save default limit</button>
-    </form>
-
-    <h3 style="margin-top:20px">Per-user overrides</h3>
-    <p class="filter-count" style="margin:-4px 0 8px">Takes precedence over the default limit above for that one user.</p>
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead><tr><th>User</th><th>Daily limit (tokens)</th><th></th></tr></thead>
-        <tbody id="overrides-body"></tbody>
-      </table>
-    </div>
-    <form class="run-form" id="add-override-form" style="margin-top:12px">
-      <label>User email<input type="email" name="email" placeholder="user@example.com" required></label>
-      <label>Daily limit (tokens)<input type="number" name="limit" min="0" step="1000" required></label>
-      <button type="submit">Add / update override</button>
-    </form>
-
-    <h2 style="margin-top:28px">Real AI Usage by User</h2>
-    <p class="filter-count" style="margin:-4px 0 8px">
-      Every figure below comes straight from this app's own recorded calls - nothing
-      estimated or fabricated. "Unknown-usage calls" are real calls whose response
-      didn't include figures this app could find (see the module docstring in
-      <code>ai_usage_log.py</code>) - not silently counted as zero cost.
-    </p>
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead>
-          <tr><th>User</th><th>Calls (all-time)</th><th>Tokens (all-time)</th><th>Cost (all-time)</th><th>Tokens (today)</th><th>Unknown-usage calls</th></tr>
-        </thead>
-        <tbody>
-          ${usersUnion().length
-            ? usersUnion().map((email) => usageRowHtml(email, usageData.all_time_by_user[email], usageData.today_by_user[email])).join("")
-            : `<tr><td colspan="6" class="empty-state">No real AI calls recorded yet.</td></tr>`}
-        </tbody>
-      </table>
-    </div>
-
-    <h2 style="margin-top:28px">AI Spend vs. Budget</h2>
-    ${budgetSectionHtml(usageData.budget)}
-
-    <h2 style="margin-top:28px">System Health</h2>
-    <p class="filter-count" style="margin:-4px 0 8px">
-      Real, live-checked facts from <code>/api/status</code> - SMTP and the session
-      secret are environment variables this running server can't safely rewrite for
-      itself, so they're shown read-only here; see <code>dashboard/README.md</code> to
-      configure them.
-    </p>
-    <div class="kpi-grid">
-      <div class="kpi-card ${status.status === "ok" ? "kpi-good" : "kpi-danger"}">
-        <div class="kpi-value" style="font-size:1.1rem;text-transform:uppercase">${escapeHtml(status.status)}</div>
-        <div class="kpi-label">Overall status</div>
-      </div>
-      <div class="kpi-card kpi-good">
-        <div class="kpi-value" style="font-size:1.1rem">${formatUptime(status.uptime_seconds)}</div>
-        <div class="kpi-label">Server uptime (this process)</div>
-      </div>
-      <div class="kpi-card ${status.notification_scheduler_alive ? "kpi-good" : "kpi-danger"}">
-        <div class="kpi-value" style="font-size:1.1rem">${status.notification_scheduler_alive ? "Running" : "Stopped"}</div>
-        <div class="kpi-label">Notification scheduler</div>
-      </div>
-      <div class="kpi-card ${status.smtp_configured ? "kpi-good" : ""}">
-        <div class="kpi-value" style="font-size:1.1rem">${status.smtp_configured ? "Configured" : "Not configured"}</div>
-        <div class="kpi-label">SMTP (scheduled reports/alerts)</div>
-      </div>
-      <div class="kpi-card ${status.session_secret_configured ? "kpi-good" : "kpi-warn"}">
-        <div class="kpi-value" style="font-size:1.1rem">${status.session_secret_configured ? "Configured" : "Random (per-process)"}</div>
-        <div class="kpi-label">Session secret</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-value" style="font-size:1.1rem">${status.threat_intel.available ? "Available" : "Unavailable"}</div>
-        <div class="kpi-label">Threat intel (CISA KEV/FIRST.org EPSS)</div>
-      </div>
-    </div>
-    ${status.remediation_findings_error ? `<div class="callout callout-danger" style="margin-top:12px">Findings file error: ${escapeHtml(status.remediation_findings_error)}</div>` : ""}
-
-    <h3 style="margin-top:20px">Data store freshness</h3>
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead><tr><th>Store</th><th>Size</th><th>Last written</th></tr></thead>
-        <tbody>
-          ${dataStoreRowHtml("Exceptions", status.data_stores.exceptions)}
-          ${dataStoreRowHtml("Remediation approvals", status.data_stores.remediation_approvals)}
-          ${dataStoreRowHtml("Activity log", status.data_stores.activity_log)}
-          ${dataStoreRowHtml("AI usage log", status.data_stores.ai_usage_log)}
-        </tbody>
-      </table>
-    </div>
-
-    <h2 style="margin-top:28px">Connector / Adaptor Health</h2>
-    ${connectorHealthHtml()}
-
-    <h2 style="margin-top:28px">Users, Teams &amp; Ownership</h2>
-    <div class="callout">
-      User accounts, roles, team records, and who owns what now live on their own page:
-      <a href="/admin/people" data-link><strong>Users &amp; Teams</strong></a>. Finding
-      assignments are worked from <a href="/assignments" data-link>Assignments</a>, and the
-      workload and ownership picture is on <a href="/ownership" data-link>Ownership Analytics</a>.
-    </div>`;
-
-  renderOverrides();
-
-  container.querySelector("#model-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    try {
-      const saved = await api.saveAiGovernance({
-        default_model: event.target.default_model.value || null,
-        daily_token_limit_per_user: governance.daily_token_limit_per_user,
-        per_user_overrides: overrides,
-      });
-      governance.default_model = saved.default_model;
-      flash("Model policy saved.", "success");
-    } catch (err) {
-      flash(err.message, "error");
-    }
-  });
-
-  container.querySelector("#limit-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const raw = event.target.daily_token_limit_per_user.value;
-    try {
-      const saved = await api.saveAiGovernance({
-        default_model: governance.default_model,
-        daily_token_limit_per_user: raw === "" ? null : Number(raw),
-        per_user_overrides: overrides,
-      });
-      governance.daily_token_limit_per_user = saved.daily_token_limit_per_user;
-      flash("Default token limit saved.", "success");
-    } catch (err) {
-      flash(err.message, "error");
-    }
-  });
-
-  container.querySelector("#add-override-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const email = event.target.email.value.trim();
-    const limit = Number(event.target.limit.value);
-    const next = { ...overrides, [email]: limit };
-    try {
-      await api.saveAiGovernance({
-        default_model: governance.default_model,
-        daily_token_limit_per_user: governance.daily_token_limit_per_user,
-        per_user_overrides: next,
-      });
-      overrides = next;
-      renderOverrides();
-      flash(`Override saved for ${email}.`, "success");
-      event.target.reset();
-    } catch (err) {
-      flash(err.message, "error");
-    }
-  });
-
-  container.querySelector("#overrides-body").addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-remove-override]");
-    if (!btn) return;
-    const email = btn.dataset.removeOverride;
-    const next = { ...overrides };
-    delete next[email];
-    try {
-      await api.saveAiGovernance({
-        default_model: governance.default_model,
-        daily_token_limit_per_user: governance.daily_token_limit_per_user,
-        per_user_overrides: next,
-      });
-      overrides = next;
-      renderOverrides();
-      flash(`Override removed for ${email}.`, "success");
-    } catch (err) {
-      flash(err.message, "error");
-    }
-  });
+  paint();
 }
