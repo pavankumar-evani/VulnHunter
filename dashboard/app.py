@@ -62,6 +62,7 @@ import events as live_events  # noqa: E402
 from remediation.apikeys import store as apikey_store  # noqa: E402
 from remediation.connections import crypto as conn_crypto  # noqa: E402
 from remediation.connections import links as conn_links  # noqa: E402
+from remediation.connections import push as conn_push  # noqa: E402
 from remediation.ingest import api_findings, coverage as coverage_ingest, merge as findings_merge, sarif as sarif_ingest, scanner_csv  # noqa: E402
 from remediation.connections import registry as conn_registry  # noqa: E402
 from remediation.connections import store as conn_store  # noqa: E402
@@ -2997,6 +2998,37 @@ def _conn_error(exc):
     if isinstance(exc, KeyError):
         return HTTPException(status_code=404, detail="Connection not found")
     return HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/connections/ticket-links")
+def api_ticket_links(system: str = "", limit: int = 500, user: dict = Depends(rbac.require_admin)):  # noqa: ARG001
+    """Read-only list of the finding-to-ticket links Quanta holds (for the ServiceNow / Jira / Splunk pages), newest first, with each finding's title and severity."""
+    rows = conn_links.list_links(system or None, limit)
+    by_id = {f.get("id"): f for f in findings_merge.load()}
+    for r in rows:
+        f = by_id.get(r["finding_id"]) or {}
+        r["title"] = f.get("title")
+        r["severity"] = f.get("severity")
+    return {"links": rows, "total": len(rows)}
+
+
+@app.get("/api/connections/push-preview")
+def api_push_preview(min_severity: str = "High", kev_only: bool = False, min_epss: str = "", max_per_run: int = 50,
+                     connection_id: int | None = None, user: dict = Depends(rbac.require_admin)):  # noqa: ARG001
+    """Read-only: what a push rule would select right now. Sends nothing and stores nothing."""
+    try:
+        rule = conn_push.normalise_rule({"min_severity": min_severity, "kev_only": kev_only, "min_epss": min_epss or None, "max_per_run": max_per_run})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    findings = findings_merge.load()
+    already = conn_links.pushed_ids(connection_id) if connection_id is not None else set()
+    matching = [f for f in findings if conn_push.matches(f, rule)]
+    chosen = conn_push.select_findings(findings, rule, already)
+    return {"rule": rule, "total_findings": len(findings), "matching": len(matching),
+            "already_pushed": sum(1 for f in matching if f.get("id") in already), "would_send": len(chosen),
+            "sample": [{"id": f.get("id"), "title": f.get("title"), "severity": f.get("severity"), "cve": f.get("cve"),
+                        "kev": bool((f.get("kev") or {}).get("listed")), "epss": (f.get("epss") or {}).get("score"),
+                        "asset": (f.get("asset") or {}).get("name")} for f in chosen[:25]]}
 
 
 @app.get("/api/connections")
