@@ -16,6 +16,7 @@ import { icon } from "../icons.js";
 import { kpiTile, dataAgeBadge, mountDataAge, mountCounters, debounce } from "../ui.js";
 import { live } from "../live.js";
 import { kpis as socKpis } from "../socLogic.js";
+import { mountOnboarding } from "../shell.js";
 
 export const title = "Security Posture Overview";
 
@@ -819,7 +820,8 @@ export async function render(container) {
   // is fully replaced every 20s by the auto-refresh below, which would otherwise wipe an
   // in-progress prompt preview or a just-received (real API cost!) AI response the
   // moment it arrived. Being position:fixed, it doesn't occupy row space either way.
-  container.innerHTML = `<div id="home-insights"></div><div id="overview-body"></div>${aiTrendAnalysisFabHtml("overview")}`;
+  container.innerHTML = `<div id="home-onboarding"></div><div id="home-insights"></div><div id="overview-body"></div>${aiTrendAnalysisFabHtml("overview")}`;
+  mountOnboarding(container.querySelector("#home-onboarding"));
   mountInsights(container.querySelector("#home-insights"));
   const bodyEl = container.querySelector("#overview-body");
   wireAiTrendAnalysis(container, "overview", "landscape-wide", buildOverviewAiStats,
