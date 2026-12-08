@@ -6,7 +6,7 @@ import { chip, severityChip, emptyState, onCleanup, tipAttr, openDrawer } from "
 import { selectableTable, kpiStrip, tabBar, wireTabBar, pageActions, replaceSearch } from "../mxKit.js";
 import { buildOwnerTeamMaps } from "../assetLookup.js";
 import { groupFindingsByAsset, groupAssetsBySubnet } from "../rankings.js";
-import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, openFindingDrawer, checkField } from "../infraKit.js";
+import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, openFindingDrawer, checkField, listen } from "../infraKit.js";
 import { MAP_SPEC, parseFacets, facetsToSearch, filterAssetGroups, filterSubnets, sortBy, concentration, countBy, num } from "../infraLogic.js";
 
 export const title = "Asset Mapping";
@@ -126,12 +126,12 @@ export async function render(container) {
     dr.body.addEventListener("click", (e) => { const b = e.target.closest("[data-asset]"); if (b) { const x = byName.get(b.dataset.asset); dr.close(); setTimeout(() => openAsset(x), 230); } });
   }
 
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const o = e.target.closest("[data-set]");
     if (o && o.dataset.set.startsWith("open:")) { e.stopPropagation(); const key = o.dataset.set.slice(5); const g = S.f.view === "assets" ? S.groups.find((x) => x.name === key) : S.subnets.find((x) => x.subnet === key); if (g) (S.f.view === "assets" ? openAsset(g) : openSubnet(g)); }
   }, true);
   // the checkbox controls the string facet owner=unowned
-  container.addEventListener("change", (e) => { if (e.target.dataset.facet === "ownerBox") { e.stopImmediatePropagation(); S.f.owner = e.target.checked ? "unowned" : ""; sync(); } }, true);
+  listen(container, "change", (e) => { if (e.target.dataset.facet === "ownerBox") { e.stopImmediatePropagation(); S.f.owner = e.target.checked ? "unowned" : ""; sync(); } }, true);
   wireFacets(container, S, MAP_SPEC, () => sync());
   $("#mp-tabs").innerHTML = tabBar("Mapping views", TABS.map(([id, label]) => ({ id, label })), S.f.view);
   wireTabBar($("#mp-tabs"), (id) => { if (id !== S.f.view) switchView(id); });

@@ -20,6 +20,9 @@ import {
 
 export { escapeHtml, chip, severityChip, emptyState, debounce, onCleanup, tipAttr, selectableTable, kpiStrip, pageActions, replaceSearch, readJson, writeJson, autoRefresh, openFindingDrawer };
 
+// The router reuses one container element for every page, so a listener added to it by a page would still fire after the person has moved on. listen() adds one and removes it on the route change.
+export function listen(target, type, handler, opts) { target.addEventListener(type, handler, opts); onCleanup(() => target.removeEventListener(type, handler, opts)); }
+
 // ---------------------------------------------------------------- small markup helpers
 export function head({ title, sub, rightHtml = "" }) {
   return `<div class="sx-head"><div><h2>${escapeHtml(title)}</h2><p>${sub}</p></div><div class="sx-row">${rightHtml}</div></div>`;
@@ -226,7 +229,7 @@ export async function findingsHub(container, cfg) {
   }
 
   // delegated events
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const set = e.target.closest("[data-set]");
     if (set) { const [k, ...rest] = set.dataset.set.split(":"); const v = rest.join(":"); S.f[k] = S.f[k] === v ? "" : v; if (k === "q") S.f.asset = ""; sync(); return; }
     const clr = e.target.closest("[data-clear]");
@@ -234,8 +237,8 @@ export async function findingsHub(container, cfg) {
     if (e.target.closest("[data-clear-all]")) { S.f = parseFacets("", HUB_SPEC); S.f.sort = "priority"; sync(); }
   });
   const typeQ = debounce((v) => { S.f.q = v; S.f.asset = ""; sync(); }, 220);
-  container.addEventListener("input", (e) => { if (e.target.id === "q") typeQ(e.target.value); });
-  container.addEventListener("change", (e) => {
+  listen(container, "input", (e) => { if (e.target.id === "q") typeQ(e.target.value); });
+  listen(container, "change", (e) => {
     const id = e.target.id;
     if (id === "kev") S.f.kev = e.target.checked; else if (["sla", "seen", "owner"].includes(id)) S.f[id] = e.target.value; else return;
     sync();
@@ -264,15 +267,15 @@ export async function findingsHub(container, cfg) {
 export function wireFacets(container, S, spec, onChange, { keep = ["sort", "dir"] } = {}) {
   const apply = () => onChange();
   const typed = debounce((key, value) => { S.f[key] = value; apply(); }, 220);
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const set = e.target.closest("[data-set]");
     if (set && container.contains(set)) { const [k, ...rest] = set.dataset.set.split(":"); const v = rest.join(":"); S.f[k] = S.f[k] === v ? (spec[k] && spec[k].def) || "" : v; apply(); return; }
     const clr = e.target.closest("[data-clear]");
     if (clr) { S.f = clearFacet(S.f, spec, clr.dataset.clear); apply(); return; }
     if (e.target.closest("[data-clear-all]")) { const kept = Object.fromEntries(keep.map((k) => [k, S.f[k]])); S.f = { ...parseFacets("", spec), ...kept }; apply(); }
   });
-  container.addEventListener("input", (e) => { const k = e.target.dataset && e.target.dataset.facet; if (k && ["search", "text"].includes(e.target.type)) typed(k, e.target.value); });
-  container.addEventListener("change", (e) => {
+  listen(container, "input", (e) => { const k = e.target.dataset && e.target.dataset.facet; if (k && ["search", "text"].includes(e.target.type)) typed(k, e.target.value); });
+  listen(container, "change", (e) => {
     const k = e.target.dataset && e.target.dataset.facet;
     if (!k || ["search", "text"].includes(e.target.type)) return;
     S.f[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value; apply();

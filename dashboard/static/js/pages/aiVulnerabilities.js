@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
 import { chip, emptyState, onCleanup, openDrawer } from "../ui.js";
 import { selectableTable, kpiStrip, pageActions, replaceSearch } from "../mxKit.js";
-import { head, ageAndLive, stampAge, selectField, searchField, checkField, loading, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, callout } from "../infraKit.js";
+import { head, ageAndLive, stampAge, selectField, searchField, checkField, loading, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, callout, listen } from "../infraKit.js";
 import { AI_SPEC, parseFacets, facetsToSearch, mergeAi, filterAi, aiKpis, orderTactics, heatLevel, sortBy } from "../infraLogic.js";
 
 export const title = "AI Vulnerabilities";
@@ -65,7 +65,7 @@ export async function render(container) {
       <h3 class="mx-h3">MITRE ATLAS cross-reference</h3><p>${v.atlas_technique_id ? `<code>${escapeHtml(v.atlas_technique_id)}</code> ` : ""}${escapeHtml(v.atlas_technique_name)} <span class="ui-muted">(tactic: ${escapeHtml(v.atlas_tactic)})</span></p>
       <p class="ui-muted mx-sub">Illustrative, not authoritative. Confirm the ID at atlas.mitre.org before citing it.</p>${v.count ? '<p><a class="ui-btn sx-btn-sm" href="/queue?category=ai-ml" data-link>Open AI and ML findings in the queue</a></p>' : ""}` });
   }
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const t = e.target.closest("[data-tactic]"); if (t) { S.f.tactic = S.f.tactic === t.dataset.tactic ? "" : t.dataset.tactic; sync(); return; }
     const o = e.target.closest("[data-open]"); if (o) openCat(o.dataset.open);
   });

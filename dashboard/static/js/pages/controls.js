@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
 import { chip, emptyState, toast, onCleanup, openDrawer } from "../ui.js";
 import { selectableTable, kpiStrip, pageActions, replaceSearch } from "../mxKit.js";
-import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, confirmDialog, callout } from "../infraKit.js";
+import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, confirmDialog, callout, listen } from "../infraKit.js";
 import { CTL_SPEC, parseFacets, facetsToSearch, filterControls, controlKpis, classCoverage, validateControl, removeControl, restoreControl, sortBy } from "../infraLogic.js";
 
 export const title = "Security Controls";
@@ -87,8 +87,8 @@ export async function render(container) {
     catch (e) { S.controls = restoreControl(S.controls, prev); sync(false); toast(`Not deleted: ${e.message}. It is back.`, { tone: "bad", ms: 7000 }); }
     finally { S.busy -= 1; }
   }
-  container.addEventListener("click", (e) => { if (e.target.closest("#ct-add")) { openAdd(); return; } if (e.target.closest("#ct-import")) { $("#ct-csv").click(); return; } const d = e.target.closest("[data-del]"); if (d) { e.stopPropagation(); del(Number(d.dataset.del)); } }, true);
-  container.addEventListener("change", (e) => { if (e.target.id === "ct-csv") { importCsv(e.target.files[0]); e.target.value = ""; } });
+  listen(container, "click", (e) => { if (e.target.closest("#ct-add")) { openAdd(); return; } if (e.target.closest("#ct-import")) { $("#ct-csv").click(); return; } const d = e.target.closest("[data-del]"); if (d) { e.stopPropagation(); del(Number(d.dataset.del)); } }, true);
+  listen(container, "change", (e) => { if (e.target.id === "ct-csv") { importCsv(e.target.files[0]); e.target.value = ""; } });
   wireFacets(container, S, CTL_SPEC, () => sync());
   pageActions([{ label: "Security controls: add a control", icon: "approved", run: () => { if (S.table) openAdd(); } }, { label: "Security controls: show claimed-only controls", icon: "approved", run: () => { S.f.state = "claimed"; if (S.table) sync(); } }]);
   try {

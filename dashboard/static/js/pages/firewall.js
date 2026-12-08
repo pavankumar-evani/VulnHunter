@@ -6,7 +6,7 @@ import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
 import { chip, severityChip, emptyState, toast, onCleanup, openDrawer } from "../ui.js";
 import { selectableTable, kpiStrip, tabBar, wireTabBar, pageActions, replaceSearch, stackedBar, meter } from "../mxKit.js";
-import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, confirmDialog, decisionDialog, callout } from "../infraKit.js";
+import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, confirmDialog, decisionDialog, callout, listen } from "../infraKit.js";
 import { FW_SPEC, FW_SEVERITIES, parseFacets, facetsToSearch, filterFwFindings, filterRecert, filterRequests, fwSeverityMix, deviceTone, validateRecert, validateFwRequest, validateRejection, splitList, portLeaders, sortBy, num } from "../infraLogic.js";
 
 export const title = "Firewall Rules";
@@ -57,7 +57,7 @@ export async function render(container) {
     selectableTable($("#fw-devices"), { rows: s.devices, rowKey: (x) => x.device, caption: "Firewall devices", csvName: "quanta-firewall-devices", rowHeight: 50, maxHeight: 340, columns: [
       { key: "d", label: "Device", width: 170, csv: (x) => x.device, render: (x) => `<strong>${escapeHtml(x.device)}</strong>` }, { key: "r", label: "Rules", width: 70, align: "right", csv: (x) => x.rules, render: (x) => x.rules },
       { key: "e", label: "Enabled", width: 80, align: "right", csv: (x) => x.enabled, render: (x) => x.enabled }, { key: "a", label: "Allow", width: 70, align: "right", csv: (x) => x.allow, render: (x) => x.allow },
-      { key: "s", label: "Risk score", width: 150, csv: (x) => x.score, render: (x) => `${chip(String(x.score), { tone: deviceTone(x.score) })} ${meter(Math.min(1, num(x.score) / 100), { label: `Risk score ${x.score}` })}` },
+      { key: "s", label: "Risk score", width: 200, csv: (x) => x.score, render: (x) => `${chip(String(x.score), { tone: deviceTone(x.score) })} ${meter(Math.min(1, num(x.score) / 100), { label: `Risk score ${x.score}` })}` },
       { key: "x", label: "", width: 90, render: (x) => `<button type="button" class="ui-btn ui-btn-ghost sx-btn-sm if-danger" data-deldev="${escapeHtml(x.device)}" aria-label="Remove ${escapeHtml(x.device)} and its rules from Quanta">Remove</button>` },
     ], emptyHtml: emptyState({ title: "No devices yet", body: "Import a firewall's rules to see it here.", actionLabel: "Import rules", actionHref: "/firewall?tab=import", iconName: "infra" }) });
   }
@@ -198,7 +198,7 @@ export async function render(container) {
   }
   if (TABS.length > 1) wireTabBar($("#fw-tabs"), (id) => { if (id !== S.f.tab) goTab(id); });
   wireFacets(container, S, FW_SPEC, () => { urlNow(); if (S.f.tab === "findings" && S.table) syncFindings(); else if (S.f.tab === "recert" && S.table) syncRecert(); else if (S.f.tab === "requests") syncRequests(); });
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const dev = e.target.closest("[data-deldev]"); if (dev) { removeDevice(dev.dataset.deldev); return; }
     const sg = e.target.closest("[data-sevgo]"); if (sg) { goTab("findings", { sev: sg.dataset.sevgo }); return; }
     const c = e.target.closest("[data-cert]"); if (c) { e.stopPropagation(); decideRecert(c.dataset.cert); return; }

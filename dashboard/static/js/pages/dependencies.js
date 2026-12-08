@@ -5,10 +5,11 @@ import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
 import { chip, emptyState, onCleanup, openDrawer, toast } from "../ui.js";
 import { selectableTable, kpiStrip, pageActions, replaceSearch, meter } from "../mxKit.js";
-import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, openFindingDrawer } from "../infraKit.js";
+import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, openFindingDrawer, listen } from "../infraKit.js";
 import { DEP_SPEC, parseFacets, facetsToSearch, filterPackages, sortPackages, depKpis, starLayout, countBy } from "../infraLogic.js";
 
 export const title = "Dependencies";
+const assetName = (f) => (f.asset && typeof f.asset === "object" ? f.asset.name : f.asset) || "";
 const clip = (t, n) => (String(t).length > n ? `${String(t).slice(0, n - 1)}…` : String(t));
 
 export async function render(container) {
@@ -23,7 +24,7 @@ export async function render(container) {
   const rows = () => sortPackages(filterPackages(S.pkgs, S.f), S.f.sort, S.f.dir);
   async function findingOf(id, fallback) {
     try { if (!S.queue) S.queue = new Map((await api.queue()).findings.map((f) => [f.id, f])); } catch { S.queue = new Map(); }
-    return S.queue.get(id) || { id, title: fallback.title, asset: { name: fallback.asset } };
+    return S.queue.get(id) || { id, title: fallback.title, asset: { name: assetName(fallback) } };
   }
   function paintKpis() {
     const k = depKpis(S.pkgs);
@@ -64,7 +65,7 @@ export async function render(container) {
     const d = p.dependency; const L = starLayout(d.package, p.blast_radius);
     const dr = openDrawer({ title: d.package, width: 600, html: `<div class="mx-drawer-meta">${chip(d.ecosystem || "ecosystem unknown", { tone: "neutral" })}${chip(`v${d.version || "?"}`, { tone: "neutral" })}${d.direct === true ? chip("direct", { tone: "neutral" }) : d.direct === false ? chip("transitive", { tone: "neutral" }) : ""}${d.fixed_version ? chip(`fix: ${d.fixed_version}`, { tone: "good" }) : chip("fixed version unknown", { tone: "warn" })}</div>
       <h3 class="mx-h3">Who depends on it</h3>${p.blast_radius.length ? `<svg class="if-svg" viewBox="0 0 ${L.size} ${L.size}" role="img" aria-label="${escapeHtml(d.package)} is used by ${p.blast_radius.length} component${p.blast_radius.length === 1 ? "" : "s"}: ${escapeHtml(p.blast_radius.slice(0, 8).join(", "))}">${L.nodes.map((n) => `<line class="if-edge" x1="${L.centre.x}" y1="${L.centre.y}" x2="${n.x}" y2="${n.y}"/>`).join("")}${L.nodes.map((n) => `<g class="if-node if-impact"><title>${escapeHtml(n.label)}</title><rect x="${n.x - 52}" y="${n.y - 11}" width="104" height="22"/><text x="${n.x}" y="${n.y + 4}" text-anchor="middle">${escapeHtml(clip(n.label, 16))}</text></g>`).join("")}<g class="if-node if-pivot"><rect x="${L.centre.x - 56}" y="${L.centre.y - 14}" width="112" height="28"/><text x="${L.centre.x}" y="${L.centre.y + 4}" text-anchor="middle">${escapeHtml(clip(d.package, 16))}</text></g></svg>${L.more ? `<p class="ui-muted mx-sub">and ${L.more} more.</p>` : ""}<ul class="mx-list">${p.blast_radius.map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul>` : '<p class="ui-muted">No other component in the SBOM depends on this one.</p>'}
-      <h3 class="mx-h3">Findings that reference it</h3><ul class="if-flist">${p.findings.map((f) => `<li><button type="button" class="if-flink" data-fid="${escapeHtml(f.id)}"><strong>${escapeHtml(f.title)}</strong><span class="mx-sub">${escapeHtml(f.id)}${f.asset ? ` &middot; ${escapeHtml(f.asset)}` : ""}</span></button></li>`).join("")}</ul>
+      <h3 class="mx-h3">Findings that reference it</h3><ul class="if-flist">${p.findings.map((f) => `<li><button type="button" class="if-flink" data-fid="${escapeHtml(f.id)}"><strong>${escapeHtml(f.title)}</strong><span class="mx-sub">${escapeHtml(f.id)}${assetName(f) ? ` &middot; ${escapeHtml(assetName(f))}` : ""}</span></button></li>`).join("")}</ul>
       <p class="ui-muted mx-sub">${d.fixed_version ? `Upgrading to ${escapeHtml(d.fixed_version)} or later closes these. Quanta writes the upgrade plan and the pull request, a developer reviews and merges it.` : "No fixed version is recorded, so there is nothing to upgrade to yet. Check the vendor advisory."} <a href="/fix-prs" data-link>Fix pull requests</a></p>` });
     dr.body.addEventListener("click", async (e) => {
       const b = e.target.closest("[data-fid]"); if (!b) return;
@@ -73,7 +74,7 @@ export async function render(container) {
       try { const full = await findingOf(f.id, f); dr.close(); setTimeout(() => openFindingDrawer(full), 230); } catch { toast("The finding could not be loaded.", { tone: "bad" }); b.disabled = false; }
     });
   }
-  container.addEventListener("click", (e) => { const o = e.target.closest("[data-set]"); if (o && o.dataset.set.startsWith("open:")) { e.stopPropagation(); const p = S.pkgs.find((x) => x.dependency.package === o.dataset.set.slice(5)); if (p) openPkg(p); } }, true);
+  listen(container, "click", (e) => { const o = e.target.closest("[data-set]"); if (o && o.dataset.set.startsWith("open:")) { e.stopPropagation(); const p = S.pkgs.find((x) => x.dependency.package === o.dataset.set.slice(5)); if (p) openPkg(p); } }, true);
   wireFacets(container, S, DEP_SPEC, () => sync());
   pageActions([{ label: "Dependencies: show packages with a known fixed version", icon: "sca", run: () => { S.f.fix = "known"; if (S.table) sync(); } }, { label: "Dependencies: show transitive dependencies", icon: "sca", run: () => { S.f.kind = "transitive"; if (S.table) sync(); } }]);
   try {

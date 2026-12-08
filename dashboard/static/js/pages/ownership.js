@@ -7,7 +7,7 @@ import { getCurrentUser } from "../auth.js";
 import { chip, severityChip, emptyState, toast, onCleanup, openDrawer } from "../ui.js";
 import { selectableTable, kpiStrip, tabBar, wireTabBar, pageActions, replaceSearch, stackedBar, meter } from "../mxKit.js";
 import { openAssignModal } from "../assignModal.js";
-import { head, ageAndLive, stampAge, loading, barList, historyTiles, refreshing, openFindingDrawer, callout, legendDot } from "../infraKit.js";
+import { head, ageAndLive, stampAge, loading, barList, historyTiles, refreshing, openFindingDrawer, callout, legendDot, listen } from "../infraKit.js";
 import { ownerShare, loadShare, removeUrgent, restoreUrgent, sortBy, num, pct } from "../infraLogic.js";
 
 export const title = "Ownership Analytics";
@@ -117,7 +117,7 @@ export async function render(container) {
     stampAge(container, S.loadedAt);
   }
   wireTabBar($("#ow-tabs"), (id) => { S.tab = id; urlNow(); show(); });
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const set = e.target.closest("[data-set]");
     if (set) { const [k, ...r] = set.dataset.set.split(":"); const v = r.join(":"); if (k === "team") { const t = S.d.by_team.find((x) => x.name === v); if (t) openTeam(t); } else if (k === "person") { const u = S.d.by_user.find((x) => x.email === v); if (u) openPerson(u); } return; }
     const as = e.target.closest("[data-assign]");

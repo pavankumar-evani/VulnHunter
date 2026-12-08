@@ -7,7 +7,7 @@ import { chip, severityChip, emptyState, toast, onCleanup, debounce, tipAttr, op
 import { modal } from "../sxKit.js";
 import { selectableTable, kpiStrip, tabBar, wireTabBar, pageActions, replaceSearch, readJson, writeJson, autoRefresh, popover, meter } from "../mxKit.js";
 import { pushReading, readingSeries } from "../moduleLogic.js";
-import { head, ageAndLive, setLiveMode, stampAge, selectField, searchField, checkField, chipsRow, loading, confirmDialog, callout } from "../infraKit.js";
+import { head, ageAndLive, setLiveMode, stampAge, selectField, searchField, checkField, chipsRow, loading, confirmDialog, callout, listen } from "../infraKit.js";
 import {
   ASSET_SPEC, parseAssetState, facetsToSearch, activeFacets, clearFacet, filterAssets, sortAssets, assetKpis, assetFacetCounts, applyAssetPatch, rollbackAsset, suggestionPatch,
   validateIp, validateMac, eolOf, mapLimit, bulkPlan, BULK_MAX, TIER_ORDER, num,
@@ -87,7 +87,7 @@ export async function render(container) {
       { key: "f", label: "Findings", width: 90, sortKey: "findings", align: "right", csv: (a) => a.finding_count, render: (a) => `${num(a.finding_count)}<div class="mx-sub">${num(a.critical_count)} critical</div>` },
       { key: "s", label: "Highest", width: 100, sortKey: "severity", csv: (a) => a.highest_severity || "", render: (a) => (a.highest_severity ? severityChip(a.highest_severity) : '<span class="ui-muted">-</span>') },
       { key: "k", label: "KEV", width: 76, sortKey: "kev", align: "right", csv: (a) => a.kev_count, render: (a) => (a.kev_count > 0 ? chip(`${a.kev_count} KEV`, { tone: "critical" }) : '<span class="ui-muted">-</span>') },
-      { key: "r", label: "Risk", width: 120, sortKey: "risk", csv: (a) => a.risk_score ?? "", render: riskCell },
+      { key: "r", label: "Risk", width: 150, sortKey: "risk", csv: (a) => a.risk_score ?? "", render: riskCell },
       { key: "e", label: "Environment", width: 120, sortKey: "env", csv: (a) => a.environment || "unknown", render: (a) => chip(ENV[a.environment || "unknown"] || a.environment, { tone: a.environment === "prod" ? "critical" : a.environment === "staging" ? "warn" : "neutral" }) },
       { key: "sc", label: "Schedule", width: 120, hidden: true, csv: (a) => (a.remediation_schedule && a.remediation_schedule.cadence) || "", render: (a) => (a.remediation_schedule && a.remediation_schedule.cadence ? chip(CADENCE[a.remediation_schedule.cadence] || a.remediation_schedule.cadence, { tone: "warn", title: "Overrides the remediation-domain default cadence" }) : '<span class="ui-muted">domain default</span>') },
       { key: "o", label: "Owner", width: 230, sortKey: "owner", csv: (a) => a.owner || "", render: (a) => (a.owner ? escapeHtml(a.owner) : a.suggestion ? `<span class="mx-unowned">none</span><div class="mx-sub" ${tipAttr(a.suggestion.reasons.join("; "))}>Suggested ${escapeHtml(a.suggestion.owner)} (${Math.round(a.suggestion.confidence * 100)}%) <button type="button" class="if-link" data-use="${escapeHtml(a.name)}">Use</button></div>` : '<span class="mx-unowned">none</span>') },
@@ -284,7 +284,7 @@ export async function render(container) {
     } catch (e) { if (alive) body().innerHTML = emptyState({ title: "This could not be loaded", body: e.message, iconName: "risk" }); }
   }
   wireTabBar($("#as-tabs"), (id) => { S.tab = id; urlNow(); show(); });
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const use = e.target.closest("[data-use]"); if (use) { e.stopPropagation(); useSuggestion(use.dataset.use); return; }
     const tier = e.target.closest("[data-tier]");
     if (tier) { const set = new Set(S.f.tier.split(",").filter(Boolean)); if (set.has(tier.dataset.tier)) set.delete(tier.dataset.tier); else set.add(tier.dataset.tier); S.f.tier = TIER_ORDER.filter((t) => set.has(t)).join(","); update(); return; }
@@ -293,8 +293,8 @@ export async function render(container) {
     const bulk = e.target.closest("[data-bulk]"); if (bulk) runBulk(bulk.dataset.bulk);
   }, true);
   const typeQ = debounce((v) => { S.f.q = v; update(); }, 200);
-  container.addEventListener("input", (e) => { if (e.target.id === "q") typeQ(e.target.value); });
-  container.addEventListener("change", (e) => {
+  listen(container, "input", (e) => { if (e.target.id === "q") typeQ(e.target.value); });
+  listen(container, "change", (e) => {
     const id = e.target.id;
     if (id === "kev") S.f.kev = e.target.checked; else if (["type", "env", "owner", "eol"].includes(id)) S.f[id] = e.target.value; else return;
     update();

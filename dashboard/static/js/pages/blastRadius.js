@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
 import { chip, severityChip, emptyState, onCleanup, openDrawer } from "../ui.js";
 import { selectableTable, kpiStrip, pageActions, replaceSearch, meter } from "../mxKit.js";
-import { head, ageAndLive, stampAge, selectField, searchField, loading, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, checkField, barList } from "../infraKit.js";
+import { head, ageAndLive, stampAge, selectField, searchField, loading, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, checkField, barList, listen } from "../infraKit.js";
 import { BLAST_SPEC, parseFacets, facetsToSearch, filterBlast, sortBlast, blastKpis, scatterPoints, coverageSummary, COVERAGE_TONE, countBy, num } from "../infraLogic.js";
 
 export const title = "Blast Radius";
@@ -41,7 +41,7 @@ export async function render(container) {
   }
   function coverageHtml() {
     const sum = coverageSummary(S.data.profiling_coverage);
-    return `<details class="mx-notes" ${sum.not_available ? "open" : ""}><summary><strong>What this measures and what it does not</strong> <span class="ui-muted">${sum.available} measured, ${sum.partial} partly, ${sum.not_available} not measured</span></summary>
+    return `<details class="mx-notes"><summary><strong>What this measures and what it does not</strong> <span class="ui-muted">${sum.available} measured, ${sum.partial} partly, ${sum.not_available} not measured</span></summary>
       <div class="if-cards">${S.data.profiling_coverage.map((d) => `<article class="mx-card if-cov if-cov-${COVERAGE_TONE[d.status]}"><div class="mx-card-head"><h4>${escapeHtml(d.dimension)}</h4>${chip(STATUS[d.status] || d.status, { tone: COVERAGE_TONE[d.status] })}</div><p class="ui-muted mx-sub"><em>${escapeHtml(d.question)}</em></p><p class="mx-sub">${escapeHtml(d.detail)}</p></article>`).join("")}</div></details>`;
   }
   function paintTools() {
@@ -66,7 +66,7 @@ export async function render(container) {
   const columns = () => [
     { key: "n", label: "Asset", width: 240, sortKey: "name", csv: (a) => a.name, render: (a) => `<strong class="mx-clip" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</strong><div class="mx-sub">${escapeHtml(a.os || "")}</div>` },
     { key: "t", label: "Type", width: 150, sortKey: "type", csv: (a) => a.type, render: (a) => chip(a.type || "unknown", { tone: "neutral" }) },
-    { key: "b", label: "Blast radius", width: 150, sortKey: "blast", csv: (a) => a.blast_radius_score, render: (a) => `${severityChip(a.blast_radius_tier)} <strong>${num(a.blast_radius_score)}</strong> ${meter(num(a.blast_radius_score) / 100, { label: `Blast radius ${a.blast_radius_score} of 100` })}` },
+    { key: "b", label: "Blast radius", width: 190, sortKey: "blast", csv: (a) => a.blast_radius_score, render: (a) => `${severityChip(a.blast_radius_tier)} <strong>${num(a.blast_radius_score)}</strong> ${meter(num(a.blast_radius_score) / 100, { label: `Blast radius ${a.blast_radius_score} of 100` })}` },
     { key: "k", label: "Matched keyword", width: 140, sortKey: "keyword", csv: (a) => a.blast_radius_factors.matched_criticality_keyword || "", render: (a) => escapeHtml(a.blast_radius_factors.matched_criticality_keyword || "none") },
     { key: "f", label: "Facing", width: 110, sortKey: "facing", csv: (a) => a.blast_radius_factors.facing, render: (a) => escapeHtml(a.blast_radius_factors.facing) },
     { key: "kev", label: "KEV", width: 70, sortKey: "kev", align: "right", csv: (a) => a.kev_count, render: (a) => (a.kev_count > 0 ? chip(String(a.kev_count), { tone: "critical" }) : "0") },
@@ -96,12 +96,12 @@ export async function render(container) {
       <p class="ui-muted mx-sub">The criticality keyword is matched from the asset's name, a heuristic. Set <em>facing</em> on the asset to sharpen the reachability proxy.</p>
       <p><a class="ui-btn sx-btn-sm" href="/queue?asset=${encodeURIComponent(a.name)}" data-link>Open its findings</a> <a class="ui-btn ui-btn-ghost sx-btn-sm" href="/assets?highlight=${encodeURIComponent(a.name)}" data-link>Edit in the inventory</a></p>` });
   }
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const pt = e.target.closest(".if-pt"); if (pt) { openAsset(pt.dataset.name); return; }
     const o = e.target.closest("[data-set]");
     if (o && o.dataset.set.startsWith("open:")) { e.stopPropagation(); openAsset(o.dataset.set.slice(5)); }
   }, true);
-  container.addEventListener("keydown", (e) => { const pt = e.target.closest && e.target.closest(".if-pt"); if (pt && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openAsset(pt.dataset.name); } });
+  listen(container, "keydown", (e) => { const pt = e.target.closest && e.target.closest(".if-pt"); if (pt && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openAsset(pt.dataset.name); } });
   wireFacets(container, S, BLAST_SPEC, () => sync());
   pageActions([{ label: "Blast radius: show immediate risks", icon: "risk", run: () => { S.f.risk = true; if (S.table) sync(); } }, { label: "Blast radius: show high blast radius assets", icon: "risk", run: () => { S.f.tier = "High"; if (S.table) sync(); } }]);
   try {

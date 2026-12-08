@@ -342,7 +342,7 @@ export function filterFwFindings(findings, f) {
   return findings.filter((x) => (!f.sev || x.severity === f.sev) && (!f.dev || x.device === f.dev) && matchText(f.q, x.id, x.rule, x.title, x.detail, x.device));
 }
 export function filterRecert(rules, f) { return rules.filter((x) => (!f.state || x.state === f.state) && (!f.dev || x.device === f.dev) && matchText(f.q, x.rule, x.owner, x.device)); }
-export function filterRequests(reqs, f) { return reqs.filter((r) => (!f.status || r.status === f.status) && matchText(f.q, r.justification, r.request && [r.request.sources, r.request.destinations, r.request.services].flat().join(" "), r.requested_by)); }
+export function filterRequests(reqs, f) { return reqs.filter((r) => (!f.status || r.status === f.status) && matchText(f.q, r.justification, r.request && [r.request.sources, r.request.destinations, r.request.services].flat().join(" "), r.requester)); }
 export function fwSeverityMix(findings) { const m = Object.fromEntries(FW_SEVERITIES.map((s) => [s, 0])); for (const f of findings) if (f.severity in m) m[f.severity] += 1; return m; }
 export function deviceTone(score) { return score >= 70 ? "critical" : score >= 40 ? "warn" : "good"; }
 export function validateRecert({ decision, note }) {

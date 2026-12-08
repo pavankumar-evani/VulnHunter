@@ -114,3 +114,14 @@
   .if-bar-tools > * { flex: 1 1 140px; }
 }
 @media (prefers-reduced-motion: reduce) { .if-bar-track i { transition: none; } }
+
+/* a card is a one-column grid; without an explicit minmax track a table inside it (min-width 520px) stretches the card's content past its own box */
+.mx-card { grid-template-columns: minmax(0, 1fr); }
+.mx-card > * { min-width: 0; }
+
+/* plain links on these pages take the accent colour (the browser default blue is unreadable on the navy surface); scroll areas get a dark scrollbar */
+.if-page a:not(.ui-btn):not(.if-flink):not(.ui-chip) { color: #8fb0ff; text-underline-offset: 2px; }
+.if-page a:not(.ui-btn):not(.if-flink):not(.ui-chip):hover { text-decoration: underline; }
+.if-chain-scroll, .if-heat, .if-page .ui-table-wrap { scrollbar-color: var(--border) transparent; color-scheme: dark; }
+.mx-callout code, .mx-card code, .mx-notes-body code { overflow-wrap: anywhere; }
+.if-leaders .if-bars { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 2px 14px; }

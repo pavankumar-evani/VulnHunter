@@ -5,7 +5,7 @@ import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
 import { chip, emptyState, onCleanup } from "../ui.js";
 import { kpiStrip, pageActions, replaceSearch } from "../mxKit.js";
-import { head, ageAndLive, stampAge, searchField, selectField, checkField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, openFindingDrawer, callout } from "../infraKit.js";
+import { head, ageAndLive, stampAge, searchField, selectField, checkField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, openFindingDrawer, callout, listen } from "../infraKit.js";
 import { CHAIN_SPEC, parseFacets, facetsToSearch, filterChains, pivotLeaders, chainLayout, chainSize, num } from "../infraLogic.js";
 
 export const title = "Attack Chains";
@@ -52,23 +52,23 @@ export async function render(container) {
     const list = filterChains(S.chains, S.f);
     $("#ac-count").textContent = `${list.length.toLocaleString()} of ${S.chains.length.toLocaleString()} chains`;
     const leaders = pivotLeaders(list).slice(0, 8);
-    $("#ac-leaders").innerHTML = `<section class="mx-card"><h3 class="mx-h3" style="margin:0">Fix these first</h3><p class="ui-muted mx-sub">Pivot findings that sit in the most chains. Click one to see only its chains.</p>${barList(leaders.map((l) => ({ value: l.id, label: l.title, count: l.chains, sub: `${l.id} &middot; ${l.technique_id || "?"} &middot; ${l.assets.length} asset${l.assets.length === 1 ? "" : "s"}`.replace(/&middot;/g, "·") })), { facet: "q", current: S.f.q, label: "Pivot findings by chains broken", empty: "No pivot findings in this view." })}</section>`;
+    $("#ac-leaders").innerHTML = `<section class="mx-card if-leaders"><h3 class="mx-h3" style="margin:0">Fix these first</h3><p class="ui-muted mx-sub">Pivot findings that sit in the most chains. Click one to see only its chains.</p>${barList(leaders.map((l) => ({ value: l.id, label: l.title, count: l.chains, sub: `${l.id} &middot; ${l.technique_id || "?"} &middot; ${l.assets.length} asset${l.assets.length === 1 ? "" : "s"}`.replace(/&middot;/g, "·") })), { facet: "q", current: S.f.q, label: "Pivot findings by chains broken", empty: "No pivot findings in this view." })}</section>`;
     $("#ac-list").innerHTML = list.length ? `${list.slice(0, S.shown).map(chainCard).join("")}${list.length > S.shown ? `<div class="mx-drawer-actions"><button type="button" class="ui-btn ui-btn-ghost" id="ac-more">Show ${Math.min(PAGE, list.length - S.shown)} more (${list.length - S.shown} left)</button></div>` : ""}`
       : emptyState({ title: S.chains.length ? "No chain matches these filters" : "No attack chains yet", body: S.chains.length ? "Loosen a filter or clear them all." : "A chain needs an asset with at least one entry-stage and one impact-stage finding, each tagged with a MITRE ATT&CK tactic. Ingest findings from a scanner that reports many findings per host (Tenable, Qualys, OpenVAS) and run a sync.", actionLabel: S.chains.length ? "" : "Connect a scanner", actionHref: S.chains.length ? "" : "/connections", iconName: "risk" });
   }
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const n = e.target.closest("[data-fid]");
     if (n && n.closest(".if-node")) { const f = S.byId.get(n.dataset.fid); if (f) openFindingDrawer(f); return; }
     if (e.target.closest("#ac-more")) { S.shown += PAGE; sync(false); }
   });
-  container.addEventListener("keydown", (e) => { const n = e.target.closest && e.target.closest(".if-node"); if (n && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); const f = S.byId.get(n.dataset.fid); if (f) openFindingDrawer(f); } });
+  listen(container, "keydown", (e) => { const n = e.target.closest && e.target.closest(".if-node"); if (n && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); const f = S.byId.get(n.dataset.fid); if (f) openFindingDrawer(f); } });
   wireFacets(container, S, CHAIN_SPEC, () => { S.shown = PAGE; sync(); });
   pageActions([{ label: "Attack chains: show only chains with a pivot", icon: "risk", run: () => { S.f.pivot = true; if (S.ready) sync(); } }, { label: "Attack chains: show the biggest chains first", icon: "risk", run: () => { S.f.sort = "size"; if (S.ready) sync(); } }]);
   try {
     await load();
     if (!alive) return;
     $("#ac-body").innerHTML = `<div id="ac-kpis" class="sx-kpis mx-kpis"></div><div class="sx-toolbar if-bar-tools" role="search" aria-label="Filter chains">${searchField("q", S.f.q, "Asset, finding id, title or technique")}${selectField("sort", "Order by", [{ value: "pivots", label: "Most pivots" }, { value: "size", label: "Largest chain" }, { value: "asset", label: "Asset name" }], S.f.sort)}${checkField("pivot", "Has a pivot", S.f.pivot)}</div><div id="ac-chips"></div>
-      <p class="ui-muted mx-sub" id="ac-count" role="status" aria-live="polite"></p><div class="mx-split"><div id="ac-list" class="if-chains"></div><div id="ac-leaders"></div></div>`;
+      <p class="ui-muted mx-sub" id="ac-count" role="status" aria-live="polite"></p><div id="ac-leaders"></div><div id="ac-list" class="if-chains"></div>`;
     S.ready = true; sync(false); stampAge(container, S.loadedAt);
   } catch (e) { if (alive) $("#ac-body").innerHTML = emptyState({ title: "This could not be loaded", body: e.message, iconName: "risk" }); }
   refreshing(container, S, async () => { if (!(await load()) || !S.ready) return false; sync(false); return true; });
