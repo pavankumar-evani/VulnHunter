@@ -45,6 +45,7 @@ const routes = [
   { pattern: /^\/active-directory\/?$/, load: () => import("./pages/activeDirectory.js") },
   { pattern: /^\/openvas\/?$/, load: () => import("./pages/openvas.js") },
   { pattern: /^\/adaptors\/?$/, load: () => import("./pages/adaptors.js") },
+  { pattern: /^\/cmdb-connector\/?$/, load: () => import("./pages/cmdbConnector.js") },
   { pattern: /^\/connections\/?$/, load: () => import("./pages/connections.js") },
   { pattern: /^\/controls\/?$/, load: () => import("./pages/controls.js") },
   { pattern: /^\/ai-usage\/?$/, load: () => import("./pages/aiUsage.js") },

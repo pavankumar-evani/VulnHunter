@@ -146,6 +146,8 @@ export const api = {
   mcpStatus: () => request("GET", "/api/mcp/status"),
   revokeApiKey: (id) => request("DELETE", `/api/api-keys/${id}`),
   connectionSchema: () => request("GET", "/api/connections/schema"),
+  pushPreview: (query) => request("GET", `/api/connections/push-preview?${query}`),
+  ticketLinks: (system) => request("GET", `/api/connections/ticket-links?system=${encodeURIComponent(system || "")}`),
   findingGuidance: (id) => request("GET", `/api/findings/${encodeURIComponent(id)}/guidance`),
   guidanceLookup: (params) => request("GET", `/api/guidance?${new URLSearchParams(params)}`),
   controls: (asset) => request("GET", `/api/controls${asset ? `?asset=${encodeURIComponent(asset)}` : ""}`),

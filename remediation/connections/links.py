@@ -92,6 +92,17 @@ def for_finding(finding_id, engine=None):
         return [dict(r) for r in conn.execute(select(t).where(t.c.finding_id == finding_id).order_by(t.c.id)).mappings().all()]
 
 
+def list_links(system=None, limit=500, engine=None):
+    """Newest-first ticket links, optionally for one external system (read-only; for the connector pages)."""
+    engine = _engine(engine)
+    t = db_module.ticket_links
+    q = select(t).order_by(t.c.id.desc()).limit(max(1, min(int(limit), 2000)))
+    if system:
+        q = q.where(t.c.system == system)
+    with engine.connect() as conn:
+        return [dict(r) for r in conn.execute(q).mappings().all()]
+
+
 def pushed_ids(connection_id, engine=None):
     """Finding ids already pushed (successfully) through this connection."""
     engine = _engine(engine)
