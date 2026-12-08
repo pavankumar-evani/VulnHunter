@@ -65,11 +65,11 @@ export async function render(container) {
     const ms = c ? dataAgeMs(c) : null;
     const detail = c ? (c.last_status === "error" ? `Last sync failed: ${(c.last_message || "").slice(0, 90)}` : ms !== null ? `Synced ${ageLabel(ms)}${c.mode === "simulation" ? " (simulated)" : ""}` : "Stored, not run yet") : i.status === "live" ? (S.denied ? "Sign in as an administrator to see its status" : "No stored connection") : "Not built yet";
     const primary = i.path ? `<a class="ui-btn" href="${escapeHtml(i.path)}" data-link>${i.status === "live" ? (st === "available" ? "Connect" : "Open") : "Open guide"}</a>` : `<button type="button" class="ui-btn ui-btn-ghost" data-facts="${escapeHtml(i.key)}">View facts</button>`;
-    const secondary = i.path && i.status !== "live" ? "" : i.status === "live" && i.connType ? `<a class="ui-btn ui-btn-ghost" href="/connections" data-link>${c ? "Manage" : "Add connection"}</a>` : i.path ? "" : "";
+    const secondary = i.path && i.status !== "live" ? "" : i.status === "live" && i.connType ? (c ? `<a class="ui-btn ui-btn-ghost" href="/connections" data-link>Manage</a>` : `<button type="button" class="ui-btn ui-btn-ghost" data-add="${escapeHtml(i.key)}">Add connection</button>`) : "";
     return `<article class="cx-gcard cx-gcard-${st}" data-key="${escapeHtml(i.key)}" aria-label="${escapeHtml(i.label)}"><header><span class="cx-gicon" aria-hidden="true">${icon(i.iconName, 20)}</span>
       <div class="cx-gtitle"><h3>${escapeHtml(i.label)}</h3><span class="cx-fine">${escapeHtml(i.vendor)} &middot; ${escapeHtml(i.category)}</span></div></header>
       <div class="sx-row">${chip(L.GALLERY_STATUS[st], { tone: TONE[st] })}${chip(L.KIND_LABEL[i.kind] || i.kind, { tone: "neutral" })}${c && c.mode === "simulation" ? chip("Simulated", { tone: "info" }) : ""}</div>
-      <p class="cx-gblurb">${escapeHtml(i.blurb)}</p><p class="cx-gdetail" ${st === "failing" ? 'role="status"' : ""}>${escapeHtml(detail)}</p><footer>${primary}${secondary}${i.path && !(i.status !== "live") ? "" : ""}${i.path ? `<button type="button" class="ui-btn ui-btn-ghost" data-facts="${escapeHtml(i.key)}">Facts</button>` : ""}</footer></article>`;
+      <p class="cx-gblurb">${escapeHtml(i.blurb)}</p><p class="cx-gdetail" ${st === "failing" ? 'role="status"' : ""}>${escapeHtml(detail)}</p><footer>${primary}${secondary}${i.path ? `<button type="button" class="ui-btn ui-btn-ghost" data-facts="${escapeHtml(i.key)}">Facts</button>` : ""}</footer></article>`;
   }
   function paint() {
     kpis(); selects();
@@ -96,7 +96,20 @@ export async function render(container) {
     S.view = b.dataset.v; writeJson("quanta.connectors.view", { mode: S.view });
     container.querySelectorAll(".cx-viewtoggle [data-v]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.v === S.view))); paint();
   });
+  // The add-connection flow: what to have ready and what to grant (from the connector's own spec), the honest verification note, and the two ways forward.
+  async function addFlow(item) {
+    const spec = item.specKey ? SPECS[item.specKey] : null;
+    const list = (arr) => `<ul class="cx-list">${(arr || []).map((x) => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`;
+    const body = `<p class="cx-fine">${escapeHtml(item.blurb)}</p>
+      ${spec ? `<h4>Have ready</h4>${list(spec.needs)}<h4>${item.kind === "push" ? "Grant exactly (least privilege; this connector writes)" : "Grant exactly (read-only)"}</h4>${list(spec.grant)}` : ""}
+      <p class="cx-fine"><strong>${escapeHtml(L.verificationText().badge)}.</strong> ${escapeHtml(L.verificationText().statement)}</p>
+      <p class="cx-fine">Credentials are entered on the Connections page, stored encrypted on the server, and are never shown again or kept in this browser. Try the guided page first to test the details without saving anything.</p>
+      <p class="sx-row"><a class="ui-btn" href="${escapeHtml(item.path || "/connections")}" data-link data-cancel>Test it on its guided page</a><a class="ui-btn ui-btn-ghost" href="/connections" data-link data-cancel>Open Connections to add it</a></p>`;
+    modal({ title: `Add a ${item.label} connection`, body, hideConfirm: true, cancelLabel: "Close", wide: true });
+  }
   container.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-add]");
+    if (a) { const item = ITEMS.find((x) => x.key === a.dataset.add); if (item) addFlow(item); return; }
     const b = e.target.closest("[data-facts]"); if (!b) return;
     const item = ITEMS.find((x) => x.key === b.dataset.facts);
     if (item) modal({ title: item.label, body: factsHtml(item), hideConfirm: true, cancelLabel: "Close", wide: true });

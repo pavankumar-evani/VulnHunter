@@ -294,7 +294,7 @@ export function sendSummary(results) {
 // ---------------------------------------------------------------- the catalog, enriched with what the gallery needs
 const VENDOR_RULES = [[/^aws\b/i, "AWS"], [/^microsoft\b|^active directory|^entra/i, "Microsoft"], [/palo alto|^prisma|^cortex/i, "Palo Alto Networks"], [/synopsys|^black duck|^polaris/i, "Synopsys"],
   [/^gcp\b/i, "Google"], [/^mandiant/i, "Mandiant"], [/^openvas|greenbone/i, "Greenbone"], [/^jira/i, "Atlassian"], [/^tenable/i, "Tenable"], [/^qualys/i, "Qualys"], [/^ibm\b/i, "IBM"],
-  [/^elastic/i, "Elastic"], [/^cisco/i, "Cisco"], [/^fortinet/i, "Fortinet"], [/^f5\b/i, "F5"], [/^rapid7/i, "Rapid7"], [/^cmdb/i, "Any CMDB"], [/^sonarqube/i, "Sonar"], [/^crowdstrike/i, "CrowdStrike"]];
+  [/^elastic/i, "Elastic"], [/^cisco/i, "Cisco"], [/^fortinet/i, "Fortinet"], [/^f5\b/i, "F5"], [/^rapid7/i, "Rapid7"], [/^cmdb/i, "Any CMDB"], [/^sonarqube/i, "Sonar"], [/^crowdstrike/i, "CrowdStrike"], [/^recorded future/i, "Recorded Future"]];
 export function vendorOf(item) {
   if (item.vendor) return item.vendor;
   const hit = VENDOR_RULES.find(([re]) => re.test(item.label));

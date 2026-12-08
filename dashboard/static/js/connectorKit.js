@@ -48,7 +48,7 @@ export function guide(host, spec, progress) {
     <div id="cx-guide-body" class="cx-guide-grid"${open ? "" : " hidden"}>
       <div><h4>What you need</h4>${li(spec.needs)}</div>
       <div><h4>Where to find it</h4>${oli(spec.where)}</div>
-      <div><h4>What to grant (read-only)</h4>${li(spec.grant)}<p class="cx-fine">${escapeHtml(NO_WRITE_NOTE(spec))}</p></div></div></section>`;
+      <div><h4>${spec.kind === "push" ? "What to grant (least privilege)" : spec.kind === "scan" ? "What to grant" : "What to grant (read-only)"}</h4>${li(spec.grant)}<p class="cx-fine">${escapeHtml(NO_WRITE_NOTE(spec))}</p></div></div></section>`;
   const toggle = el(host, "#cx-guide-toggle");
   toggle.addEventListener("click", () => {
     const body = el(host, "#cx-guide-body");

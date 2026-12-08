@@ -15,6 +15,9 @@ const f = (name, label, o = {}) => ({ name, label, type: "text", secret: false, 
 const secret = (name, label, o = {}) => f(name, label, { type: "password", secret: true, ...o });
 
 export const GENERIC_FIXES = [
+  { id: "session", match: /login required|not signed in|sign in (again|first)|session (has )?(expired|ended)|admin(istrator)?[ -](access|role|only|required)|requires? (an )?admin/i,
+    title: "Quanta needs you signed in as an administrator",
+    fix: ["Your Quanta session may have ended: sign in again, then repeat the step.", "Connector tests and fetches are administrator-only. Ask an administrator to run it or to grant the role."] },
   { id: "auth", match: /\b401\b|unauthori[sz]ed|invalid (credential|api|key|token|user)|authentication failed|bad credentials|login failed|access denied|incorrect (user|pass)/i,
     title: "The vendor rejected the credentials",
     fix: ["Re-copy the key or password: a trailing space or a line break is the most common cause.", "Check the key has not expired or been revoked, and belongs to the right tenant or region.", "Make sure the account is not locked and, if your vendor requires it, is allowed to use the API."] },
@@ -112,6 +115,7 @@ export const SPECS = {
     next: ["Run /remediate remediation/live-data/openvas_export.csv in a Claude Code session, or store the finished task as a connection."],
     limits: "Launching a scan is not read-only: it sends real traffic to the targets you name. Test and Import are read-only.",
     errors: [
+      { match: /no module named ['"]?gvm|python-gvm|import gvm/i, title: "The GVM client library is not installed on the Quanta server", fix: ["Install it on the machine running Quanta: pip install -r remediation/connectors/requirements.txt (it lists python-gvm), then restart Quanta.", "Until then the stored OpenVAS connection and this page cannot reach GVM; every other connector is unaffected."] },
       { match: /gmp|authenticat|login/i, title: "GVM refused the GMP login", fix: ["Check the user exists in GVM and has a role that can use GMP.", "Check the GMP port (9390 by default) and that gvmd, not just the web UI, is running."] },
       { match: /socket|no such file/i, title: "The GVM socket could not be opened", fix: ["Check the socket path exists and that Quanta's user can read and write it."] },
     ],

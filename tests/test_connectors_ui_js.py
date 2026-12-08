@@ -116,6 +116,10 @@ class ErrorExplanationTests(unittest.TestCase):
         self.assertTrue(x["fix"])
         self.assertEqual(x["raw"], "something nobody anticipated")
 
+    def test_ended_session_is_not_reported_as_a_missing_field(self):
+        for msg in ("Login required", "Administrator access required"):
+            self.assertEqual(self.explain("tenable", msg)["id"], "session", msg)
+
     def test_empty_message_does_not_throw(self):
         self.assertEqual(call("M.explainError(SP.SPECS.jira, null).id"), "unknown")
 
@@ -381,8 +385,8 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(live["openvas"][0], "scan")
 
     def test_vendor_guessing(self):
-        self.assertEqual(call('["AWS Security Hub","Microsoft Sentinel","Palo Alto Panorama","Black Duck (Synopsys)","Wiz"].map(l => M.vendorOf({label:l}))'),
-                         ["AWS", "Microsoft", "Palo Alto Networks", "Synopsys", "Wiz"])
+        self.assertEqual(call('["AWS Security Hub","Microsoft Sentinel","Palo Alto Panorama","Black Duck (Synopsys)","Wiz","Recorded Future"].map(l => M.vendorOf({label:l}))'),
+                         ["AWS", "Microsoft", "Palo Alto Networks", "Synopsys", "Wiz", "Recorded Future"])
 
 
 @unittest.skipUnless(NODE, "node is not installed")
