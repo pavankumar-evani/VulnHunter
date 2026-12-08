@@ -1,262 +1,84 @@
-// "Compensating Controls" watchlist: findings that can't be (or currently aren't)
-// remediated directly - Critical findings on an EOL/EOS asset, actively-exploited
-// (CISA KEV-listed) findings with no public POC yet available (matches at least one
-// configured /exploit-criteria rule), or findings already covered by an approved
-// exception - with each one's already-computed compensating_controls listed inline,
-// not hidden behind a click like the per-finding view on /exceptions. Not a separate
-// data source: built entirely from the same /api/queue the Remediation Queue already
-// shows (which already carries eol_status, kev, exploit_criteria_matches,
-// compensating_controls, and the finding's active exception, if any).
+// Compensating Controls watchlist, rebuilt: findings that cannot be, or are not yet, remediated directly. A Critical finding on an end-of-life asset, an actively exploited (CISA KEV) finding
+// that matches a configured exploit-criteria rule, or one covered by an approved exception, each shown with the compensating controls already suggested for it. Built from the same queue the
+// remediation queue shows. The flags are KPI filters, the table is virtualised, and a row opens the finding drawer.
 import { api } from "../api.js";
 import { escapeHtml } from "../dom.js";
-import { openFindingDetail } from "../findingDetail.js";
+import { chip, severityChip, emptyState, onCleanup } from "../ui.js";
+import { selectableTable, kpiStrip, pageActions, replaceSearch } from "../mxKit.js";
 import { buildOwnerTeamMaps } from "../assetLookup.js";
-import { exportButtonsHtml, wireExportButtons } from "../export.js";
-import { columnPickerHtml, loadVisibleColumns, applyColumnVisibility, wireColumnPicker } from "../columnPicker.js";
-import { paginate, paginationHtml, wirePagination, DEFAULT_PAGE_SIZE } from "../pagination.js";
 import { groupLabelFor } from "../domainGrouping.js";
 import { threatIntelCellHtml, threatIntelExportValue } from "../threatIntelTagging.js";
+import { head, ageAndLive, stampAge, selectField, searchField, loading, barList, wireFacets, syncFacetControls, historyTiles, paintChips, refreshing, openFindingDrawer, findingColumns } from "../infraKit.js";
+import { CC_SPEC, parseFacets, facetsToSearch, ccFlags, filterCc, sortBy, countBy } from "../infraLogic.js";
 
 export const title = "Compensating Controls";
-
-const FLAG_BADGE_CLASS = { eol: "badge-critical", "zero-day": "badge-critical" };
-
-function flagsFor(f) {
-  const flags = [];
-  if (f.severity === "Critical" && f.eol_status && ["eol", "eol-soon"].includes(f.eol_status.status)) {
-    flags.push({ code: "eol", label: f.eol_status.status === "eol" ? "Critical + EOL" : "Critical + EOL soon" });
-  }
-  const criteriaMatches = f.exploit_criteria_matches || [];
-  if (f.kev && f.kev.listed && criteriaMatches.length) {
-    flags.push({
-      code: "zero-day",
-      label: "Actively exploited — matches exploit criteria",
-      detail: criteriaMatches.map((m) => m.label).join("; "),
-    });
-  }
-  if (f.exception) {
-    // f.exception is merged from active_exceptions_by_finding() (dashboard/data.py's
-    // load_live_queue()), which only ever returns currently-active exceptions - an
-    // expired or revoked one drops out of this field entirely (correctly reverting
-    // the finding to "Request exception" below), so there's no separate status to
-    // branch on here. id/reason/expires_on already reach the browser via /api/queue -
-    // no backend change needed to link straight to the record.
-    flags.push({
-      code: "exception",
-      label: `Exception approved (${f.exception.id})`,
-      badgeClass: "badge-auto_approvable",
-      exceptionId: f.exception.id,
-    });
-  }
-  return flags;
-}
-
-function flagChipsHtml(flags) {
-  return flags.map((fl) => {
-    const badgeClass = fl.badgeClass || FLAG_BADGE_CLASS[fl.code];
-    const tooltip = fl.detail ? ` data-tooltip="${escapeHtml(fl.detail)}"` : "";
-    // A flag tied to a real exception record links straight to it on /exceptions,
-    // mirroring queue.js's own ?highlight=<finding-id> deep-link pattern.
-    return fl.exceptionId
-      ? `<a class="badge ${badgeClass}"${tooltip} href="/exceptions?highlight=${encodeURIComponent(fl.exceptionId)}" data-link>${escapeHtml(fl.label)}</a>`
-      : `<span class="badge ${badgeClass}"${tooltip}>${escapeHtml(fl.label)}</span>`;
-  }).join(" ");
-}
-
-function controlsListHtml(controls) {
-  if (!controls || !controls.length) return `<span class="muted">—</span>`;
-  return `<ul style="margin:0; padding-left:18px">${controls.map((c) => `<li style="margin-bottom:2px">${escapeHtml(c)}</li>`).join("")}</ul>`;
-}
-
-function autoReason(f, flags) {
-  const parts = [`Flagged on the Compensating Controls watchlist: ${flags.map((fl) => fl.label).join(", ")}.`];
-  if (f.compensating_controls && f.compensating_controls.length) {
-    parts.push(`Suggested compensating control: ${f.compensating_controls[0]}`);
-  }
-  return parts.join(" ");
-}
-
-function rowHtml(row) {
-  const { f, flags } = row;
-  // No redundant text here when an exception already exists - the "Why flagged" chip
-  // already shows and links to it (see flagsFor()/flagChipsHtml() above).
-  const exceptionAction = f.exception
-    ? ""
-    : `<a href="/exceptions?finding_id=${encodeURIComponent(f.id)}&reason=${encodeURIComponent(autoReason(f, flags))}" data-link>Request exception</a>`;
-
-  return `
-    <tr>
-      <td data-col="priority"><span class="badge badge-priority-${(f.priority || "").toLowerCase()}">${escapeHtml(f.priority)}</span></td>
-      <td data-col="id"><button type="button" class="link-button finding-id-link" data-finding-id="${escapeHtml(f.id)}">${escapeHtml(f.id)}</button></td>
-      <td data-col="cve_title" class="wrap-cell">${escapeHtml(f.cve || f.title)}</td>
-      <td data-col="severity"><span class="badge badge-${(f.severity || "").toLowerCase()}">${escapeHtml(f.severity)}</span></td>
-      <td data-col="threat_intel">${threatIntelCellHtml(f)}</td>
-      <td data-col="why_flagged">${flagChipsHtml(flags)}</td>
-      <td data-col="controls" class="wrap-cell">${controlsListHtml(f.compensating_controls)}</td>
-      <td data-col="owner">${escapeHtml(f.owner || "Unowned")}</td>
-      <td data-col="team">${escapeHtml(f.team || "—")}</td>
-      <td data-col="actions">
-        <a href="/queue?highlight=${encodeURIComponent(f.id)}" data-link>View in queue</a>
-        ${f.cve ? ` · <a href="/queue?cve=${encodeURIComponent(f.cve)}" data-link>All assets w/ this CVE</a>` : ""}
-        ${exceptionAction ? `<br>${exceptionAction}` : ""}
-      </td>
-    </tr>`;
-}
-
-// Order matches the header row/rowHtml() below - see columnPicker.js. Threat Intel and
-// Team start hidden - the remaining 8 already cover what this watchlist is for
-// (what's flagged, why, and what to do about it).
-const CC_COLUMNS = [
-  { id: "priority", label: "Priority" },
-  { id: "id", label: "ID" },
-  { id: "cve_title", label: "CVE/Title" },
-  { id: "severity", label: "Severity" },
-  { id: "threat_intel", label: "Threat Intel", defaultVisible: false },
-  { id: "why_flagged", label: "Why flagged" },
-  { id: "controls", label: "Compensating controls" },
-  { id: "owner", label: "Owner" },
-  { id: "team", label: "Team", defaultVisible: false },
-  { id: "actions", label: "Actions" },
-];
-
-const EXPORT_COLUMNS = [
-  { label: "Priority", value: (r) => r.f.priority },
-  { label: "ID", value: (r) => r.f.id },
-  { label: "CVE/Title", value: (r) => r.f.cve || r.f.title },
-  { label: "Severity", value: (r) => r.f.severity },
-  { label: "Threat Intel", value: (r) => threatIntelExportValue(r.f) },
-  { label: "Why Flagged", value: (r) => r.flags.map((fl) => fl.label).join("; ") },
-  { label: "Compensating Controls", value: (r) => (r.f.compensating_controls || []).join("; ") },
-  { label: "Owner", value: (r) => r.f.owner },
-  { label: "Team", value: (r) => r.f.team },
-];
+const FLAG_TONE = { eol: "critical", "zero-day": "critical", exception: "good" };
+const SORT = { priority: (r) => ({ Critical: 3, High: 2, Medium: 1, Low: 0 }[r.f.priority] ?? -1), id: (r) => r.f.id, title: (r) => r.f.title, asset: (r) => r.f.asset && r.f.asset.name, severity: (r) => ({ Critical: 3, High: 2, Medium: 1, Low: 0 }[r.f.severity] ?? -1), owner: (r) => r.f.owner, controls: (r) => (r.f.compensating_controls || []).length, group: (r) => r.groupLabel };
 
 export async function render(container) {
-  container.innerHTML = `<div class="empty-state">Loading…</div>`;
-  const [queue, assetsData] = await Promise.all([api.queue(), api.assetsList()]);
-  const { ownerByAssetName, teamByAssetName } = buildOwnerTeamMaps(assetsData.assets);
+  let alive = true;
+  onCleanup(() => { alive = false; });
+  const $ = (s) => container.querySelector(s);
+  const S = { f: parseFacets(window.location.search, CC_SPEC), rows: [], loadedAt: 0, loading: false, table: null };
+  const labels = { q: "Search", flag: "Why flagged", group: "Group" };
+  container.innerHTML = `<div class="sx-page mx-page if-page">${head({ title: "Compensating controls", sub: "Findings that cannot be remediated right now, together with the controls already suggested for each. A Critical finding on an end-of-life asset, an actively exploited (KEV) finding that matches an exploit-criteria rule, or one covered by an approved exception. Built from the remediation queue.", rightHtml: `<span id="if-meta">${ageAndLive(Date.now())}</span>` })}<div id="cc-body">${loading(4)}</div></div>`;
 
-  const rows = queue.findings
-    .map((f) => ({
-      f: {
-        ...f,
-        owner: ownerByAssetName.get(f.asset && f.asset.name),
-        team: teamByAssetName.get(f.asset && f.asset.name),
-      },
-      flags: flagsFor(f),
-    }))
-    .filter((row) => row.flags.length > 0)
-    .map((row) => ({ ...row, groupLabel: groupLabelFor(row.f) }));
-  // Sort by group so every group's rows stay contiguous across pages - Array.sort is
-  // stable, so rows within the same group keep their original relative order.
-  rows.sort((a, b) => a.groupLabel.localeCompare(b.groupLabel));
-
-  const groupLabels = [...new Set(rows.map((r) => r.groupLabel))].sort();
-
-  const eolCount = rows.filter((r) => r.flags.some((fl) => fl.code === "eol")).length;
-  const zeroDayCount = rows.filter((r) => r.flags.some((fl) => fl.code === "zero-day")).length;
-  const exceptionCount = rows.filter((r) => r.flags.some((fl) => fl.code === "exception")).length;
-
-  let page = 1;
-  let groupFilter = "all";
-  let visibleColumns = loadVisibleColumns("compensating-controls", CC_COLUMNS);
-
-  function renderRows() {
-    const filtered = groupFilter === "all" ? rows : rows.filter((r) => r.groupLabel === groupFilter);
-    const paged = paginate(filtered, page);
-    page = paged.page;
-    const tbody = container.querySelector("#cc-body");
-    if (!paged.rows.length) {
-      tbody.innerHTML = `<tr><td colspan="${CC_COLUMNS.length}" class="empty-state">Nothing currently flagged.</td></tr>`;
-    } else {
-      // A divider row before every group change - including the very first row on a
-      // page, so a page that starts mid-group still shows which group it's in.
-      let lastGroupKey = null;
-      const parts = [];
-      for (const row of paged.rows) {
-        if (row.groupLabel !== lastGroupKey) {
-          const groupCount = filtered.filter((r) => r.groupLabel === row.groupLabel).length;
-          parts.push(`<tr class="table-section-row"><td colspan="${CC_COLUMNS.length}">${escapeHtml(row.groupLabel)} (${groupCount})</td></tr>`);
-          lastGroupKey = row.groupLabel;
-        }
-        parts.push(rowHtml(row));
-      }
-      tbody.innerHTML = parts.join("");
-    }
-    applyColumnVisibility(container.querySelector("#cc-table"), visibleColumns);
-    const paginationEl = container.querySelector("#cc-pagination");
-    if (paginationEl) paginationEl.innerHTML = paginationHtml(paged.page, paged.totalPages);
-    const countEl = container.querySelector("#cc-count");
-    if (countEl) countEl.textContent = `${filtered.length} of ${rows.length} finding(s) flagged`;
+  async function load() {
+    const [queue, ad] = await Promise.all([api.queue(), api.assetsList()]);
+    if (!alive) return false;
+    const maps = buildOwnerTeamMaps(ad.assets);
+    S.rows = queue.findings.map((f) => ({ f: { ...f, owner: maps.ownerByAssetName.get(f.asset && f.asset.name) || f.owner || "", team: maps.teamByAssetName.get(f.asset && f.asset.name) || f.team }, flags: ccFlags(f) })).filter((r) => r.flags.length).map((r) => ({ ...r, groupLabel: groupLabelFor(r.f) }));
+    S.loadedAt = Date.now();
+    return true;
   }
+  const rows = () => sortBy(filterCc(S.rows, S.f), SORT[S.f.sort] || SORT.priority, S.f.dir);
+  const has = (code) => S.rows.filter((r) => r.flags.some((x) => x.code === code)).length;
 
-  container.innerHTML = `
-    <p class="subtitle">
-      Findings that can't be remediated right now - a Critical finding on an End-of-Life/
-      End-of-Support asset, an actively-exploited (CISA KEV) finding matching a configured
-      <a href="/exploit-criteria" data-link>exploit criteria</a> rule, or one already
-      covered by an approved exception - together with the compensating controls already
-      suggested for each. Not a separate data source: built from the same
-      <code>/api/queue</code> the Remediation Queue already shows.
-    </p>
-
-    <div class="kpi-grid">
-      <div class="kpi-card kpi-danger"><div class="kpi-value">${eolCount}</div><div class="kpi-label">Critical + EOL/EOS</div></div>
-      <div class="kpi-card kpi-danger"><div class="kpi-value">${zeroDayCount}</div><div class="kpi-label">Actively exploited, matches exploit criteria</div></div>
-      <div class="kpi-card kpi-warn"><div class="kpi-value">${exceptionCount}</div><div class="kpi-label">Exception-covered</div></div>
-      <div class="kpi-card"><div class="kpi-value">${rows.length}</div><div class="kpi-label">Total flagged</div></div>
-    </div>
-
-    <div class="filter-bar">
-      <label>Group
-        <select id="cc-f-group">
-          <option value="all">All (${rows.length})</option>
-          ${groupLabels.map((label) => `<option value="${escapeHtml(label)}">${escapeHtml(label)}</option>`).join("")}
-        </select>
-      </label>
-      <span class="filter-count" id="cc-count"></span>
-    </div>
-    <div class="table-toolbar">
-      ${exportButtonsHtml("compensating-controls")}
-      ${columnPickerHtml("compensating-controls", CC_COLUMNS, visibleColumns)}
-    </div>
-    <div class="table-scroll">
-      <table class="data-table" id="cc-table">
-        <thead>
-          <tr>
-            <th data-col="priority">Priority</th><th data-col="id">ID</th><th data-col="cve_title">CVE/Title</th><th data-col="severity">Severity</th><th data-col="threat_intel">Threat Intel</th>
-            <th data-col="why_flagged">Why flagged</th><th data-col="controls">Compensating controls</th><th data-col="owner">Owner</th><th data-col="team">Team</th><th data-col="actions">Actions</th>
-          </tr>
-        </thead>
-        <tbody id="cc-body"></tbody>
-      </table>
-    </div>
-    <div id="cc-pagination"></div>`;
-
-  renderRows();
-
-  container.querySelector("#cc-f-group").addEventListener("change", (e) => {
-    groupFilter = e.target.value;
-    page = 1;
-    renderRows();
-  });
-
-  wirePagination(container, (p) => { page = p; renderRows(); });
-
-  wireExportButtons(container, "compensating-controls", {
-    getRows: () => rows,
-    columns: EXPORT_COLUMNS,
-    filenameBase: "quanta-compensating-controls",
-  });
-  wireColumnPicker(container, "compensating-controls", (visible) => {
-    visibleColumns = visible;
-    applyColumnVisibility(container.querySelector("#cc-table"), visibleColumns);
-  });
-
-  container.addEventListener("click", (e) => {
-    const btn = e.target.closest(".finding-id-link");
-    if (!btn) return;
-    const row = rows.find((r) => r.f.id === btn.dataset.findingId);
-    if (row) openFindingDetail(row.f);
-  });
+  function paintKpis() {
+    const t = historyTiles("quanta.cc.history", { total: S.rows.length, eol: has("eol"), zero: has("zero-day"), exc: has("exception") });
+    kpiStrip($("#cc-kpis"), [
+      t("total", "Flagged in total", S.rows.length, { filterable: false }),
+      t("eol", "Critical on EOL or EOS assets", has("eol"), { tone: has("eol") ? "danger" : "good", pressed: S.f.flag === "eol" }),
+      t("zero", "Exploited, matches exploit criteria", has("zero-day"), { tone: has("zero-day") ? "danger" : "good", pressed: S.f.flag === "zero-day", hint: "On the KEV list and matching at least one rule on the Exploit Criteria page." }),
+      t("exc", "Covered by an exception", has("exception"), { tone: "warn", pressed: S.f.flag === "exception", goodWhen: "up" }),
+    ], (k) => { const v = { eol: "eol", zero: "zero-day", exc: "exception" }[k]; if (v) { S.f.flag = S.f.flag === v ? "" : v; sync(); } });
+  }
+  function paintTools() {
+    const groups = countBy(S.rows, (r) => r.groupLabel);
+    $("#cc-tools").innerHTML = `<div class="sx-toolbar if-bar-tools" role="search" aria-label="Filter the watchlist">${searchField("q", S.f.q, "Id, CVE, title, asset, control")}
+      ${selectField("flag", "Why flagged", [{ value: "", label: "Any reason" }, { value: "eol", label: "Critical on EOL or EOS" }, { value: "zero-day", label: "Exploited, matches criteria" }, { value: "exception", label: "Exception approved" }], S.f.flag)}
+      ${selectField("group", "Group", [{ value: "", label: "All groups" }, ...groups.map((g) => ({ value: g.value, label: `${g.value} (${g.count})` }))], S.f.group)}</div><div id="cc-chips"></div>`;
+  }
+  const columns = () => {
+    const base = findingColumns({ ownerOf: (f) => f.owner }).filter((c) => ["pr", "t", "a", "s"].includes(c.key));
+    const wrap = (c) => ({ ...c, render: (r) => c.render(r.f), csv: (r) => c.csv(r.f) });
+    return [...base.map(wrap),
+      { key: "w", label: "Why flagged", width: 230, csv: (r) => r.flags.map((x) => x.label).join("; "), render: (r) => r.flags.map((x) => (x.exceptionId ? `<a class="ui-chip ui-chip-good" href="/exceptions?highlight=${encodeURIComponent(x.exceptionId)}" data-link>${escapeHtml(x.label)}</a>` : chip(x.label, { tone: FLAG_TONE[x.code], title: x.detail || "" }))).join(" ") },
+      { key: "c", label: "Compensating controls", width: 380, sortKey: "controls", csv: (r) => (r.f.compensating_controls || []).join("; "), render: (r) => ((r.f.compensating_controls || []).length ? `<ul class="if-clist">${r.f.compensating_controls.slice(0, 3).map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul>${r.f.compensating_controls.length > 3 ? `<span class="mx-sub">+${r.f.compensating_controls.length - 3} more in the drawer</span>` : ""}` : '<span class="ui-muted">none suggested</span>') },
+      { key: "o", label: "Owner", width: 140, sortKey: "owner", csv: (r) => r.f.owner, render: (r) => (r.f.owner ? escapeHtml(r.f.owner) : '<span class="mx-unowned">none</span>') },
+      { key: "g", label: "Group", width: 160, sortKey: "group", hidden: true, csv: (r) => r.groupLabel, render: (r) => escapeHtml(r.groupLabel) },
+      { key: "ti", label: "Threat intel", width: 160, hidden: true, csv: (r) => threatIntelExportValue(r.f), render: (r) => threatIntelCellHtml(r.f) },
+      { key: "x", label: "Actions", width: 190, csv: () => "", render: (r) => `<a href="/queue?highlight=${encodeURIComponent(r.f.id)}" data-link>In the queue</a>${r.f.exception ? "" : `<div><a href="/exceptions?finding_id=${encodeURIComponent(r.f.id)}&reason=${encodeURIComponent(`Flagged on the Compensating Controls watchlist: ${r.flags.map((x) => x.label).join(", ")}.${r.f.compensating_controls && r.f.compensating_controls[0] ? ` Suggested compensating control: ${r.f.compensating_controls[0]}` : ""}`)}" data-link>Request exception</a></div>`}` },
+    ];
+  };
+  function sync(urlToo = true) {
+    if (urlToo) replaceSearch(facetsToSearch(S.f, CC_SPEC));
+    paintKpis(); syncFacetControls(container, S); paintChips($("#cc-chips"), S, CC_SPEC, labels);
+    const list = rows();
+    $("#cc-count").textContent = `${list.length.toLocaleString()} of ${S.rows.length.toLocaleString()} flagged`;
+    $("#cc-groups").innerHTML = `<section class="mx-card"><h3 class="mx-h3" style="margin:0">By group</h3>${barList(countBy(S.rows, (r) => r.groupLabel).slice(0, 8).map((g) => ({ value: g.value, label: g.value, count: g.count })), { facet: "group", current: S.f.group, label: "Flagged findings by group", empty: "Nothing is flagged." })}</section>`;
+    if (S.table) { S.table.setRows(list); S.table.setSort({ key: S.f.sort, dir: S.f.dir }); return; }
+    S.table = selectableTable($("#cc-table"), { rows: list, rowKey: (r) => r.f.id, caption: "Compensating controls watchlist", csvName: "quanta-compensating-controls", storageKey: "comp-controls", rowHeight: 92, maxHeight: 600, virtualAt: 100, sort: { key: S.f.sort, dir: S.f.dir }, columns: columns(),
+      onSort: (k) => { S.f.dir = S.f.sort === k && S.f.dir === "desc" ? "asc" : "desc"; S.f.sort = k; sync(false); }, onOpen: (r) => openFindingDrawer(r.f),
+      emptyHtml: emptyState({ title: S.rows.length ? "Nothing matches these filters" : "Nothing is flagged right now", body: S.rows.length ? "Loosen a filter or clear them all." : "A finding appears here when it is Critical on an end-of-life asset, exploited and matching an exploit-criteria rule, or covered by an approved exception.", actionLabel: S.rows.length ? "" : "Edit exploit criteria", actionHref: S.rows.length ? "" : "/exploit-criteria", iconName: "approved" }) });
+  }
+  wireFacets(container, S, CC_SPEC, () => sync());
+  pageActions([{ label: "Compensating controls: show critical findings on EOL assets", icon: "approved", run: () => { S.f.flag = "eol"; if (S.table) sync(); } }, { label: "Compensating controls: show exploited findings matching criteria", icon: "approved", run: () => { S.f.flag = "zero-day"; if (S.table) sync(); } }]);
+  try {
+    await load();
+    if (!alive) return;
+    $("#cc-body").innerHTML = `<div id="cc-kpis" class="sx-kpis mx-kpis"></div><div id="cc-tools"></div><div class="mx-split"><div><p class="ui-muted mx-sub" id="cc-count" role="status" aria-live="polite"></p><div id="cc-table"></div></div><div id="cc-groups"></div></div>`;
+    paintTools(); sync(false); stampAge(container, S.loadedAt);
+  } catch (e) { if (alive) $("#cc-body").innerHTML = emptyState({ title: "This could not be loaded", body: e.message, iconName: "risk" }); }
+  refreshing(container, S, async () => { if (!(await load()) || !S.table) return false; sync(false); return true; });
 }

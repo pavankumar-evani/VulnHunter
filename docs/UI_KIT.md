@@ -85,6 +85,7 @@ export async function render(container, ...params) {
 * **Module picker** (`pages/capabilities.js`): tiles with an in-use meter and counters, a debounced filter over the chosen module's capabilities, empty states, a data-age badge. Behaviour (remembered module, `?area=` link, licence banner) is unchanged.
 * **SOC and Hunting pages** were rebuilt on this kit: see `docs/SOC_HUNT_UI.md`.
 * **Queue, assignments, approvals, exceptions, posture, risk and compliance, applications, fix PRs, pipeline gates, attack surface, AI security, connections and the activity log** were rebuilt next: see `docs/UI_REVAMP.md`. They add `mxKit.js` (a selectable, virtualised table whose sort and filters the page owns so they can live in the URL; tiles that are filters; popovers; radar, meter and stacked bar; `autoRefresh`; `pageActions`, which puts a page's key actions in the command palette through `registerPaletteActions` while it is open) and `modules.css`.
+* **Application security, API security, DevSecOps, secure design, threat models, the policy studios, the remediation plan, the code scan, the run console and reports** were rebuilt after that: see `docs/UI_REVAMP_APPSEC.md`. They add `asKit.js` (small markup helpers and `listen()`, which removes a listener on the shared page container when the page goes), `studioKit.js` (the policy studios' save bar, review dialog and audit trail), the pure `appsecLogic.js` / `policyLogic.js` and `appsec.css`.
 
 ## Accessibility
 
