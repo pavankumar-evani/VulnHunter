@@ -442,6 +442,8 @@ export const api = {
     return data;
   },
   supportAnalytics: () => request("GET", "/api/support/analytics"),
+  supportPolicy: () => request("GET", "/api/support/policy"),
+  onboarding: () => request("GET", "/api/onboarding"),
   findingTickets: (id) => request("GET", `/api/findings/${encodeURIComponent(id)}/tickets`),
   authMe: () => request("GET", "/api/auth/me"),
   authLogin: (email, password) => request("POST", "/api/auth/login", { email, password }),

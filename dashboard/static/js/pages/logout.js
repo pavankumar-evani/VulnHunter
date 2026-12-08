@@ -1,10 +1,6 @@
-// The dedicated "you've been signed out" screen - previously, logging out (from the
-// account dropdown, /profile, or an idle-session timeout - see ../idleTimeout.js)
-// dropped straight back onto the bare /login form with no confirmation that anything
-// had actually happened. The real logout API call already happened by the time this
-// page renders (see auth.js's initAccountChip()/profile.js/idleTimeout.js) - this page
-// only ever displays that fact and offers a way back in, it never calls
-// api.authLogout() itself.
+// The "you have been signed out" screen. The real logout API call already happened by the time this page renders (see auth.js's account menu, profile.js and
+// idleTimeout.js); this page only says so and offers a way back in, it never calls api.authLogout() itself. The reason ("idle" after an inactivity timeout) is
+// read from the address and only ever selects one of two fixed messages.
 import { authHeroBackgroundHtml, authHeroHtml } from "../authHero.js";
 
 export const title = "Signed out";
@@ -18,23 +14,23 @@ export async function render(container) {
       <div class="auth-hero-background" aria-hidden="true">${authHeroBackgroundHtml()}</div>
       <div class="auth-hero">${authHeroHtml()}</div>
       <div class="auth-form-panel">
-        <div class="login-card">
-          <div class="logout-icon">
+        <div class="login-card" role="region" aria-labelledby="lo-h">
+          <div class="logout-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="44" height="44" xmlns="http://www.w3.org/2000/svg">
               <circle cx="12" cy="12" r="11" fill="none" stroke="#2f6fed" stroke-width="1.6"/>
               <path d="M7.5 12.5 L10.3 15.3 L16.5 9" fill="none" stroke="#2f6fed" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
-          <div class="login-brand" style="justify-content:center">
-            <span>You've been signed out</span>
-          </div>
-          <p class="subtitle" style="text-align:center">
+          <div class="login-brand lo-brand"><span id="lo-h" tabindex="-1">You've been signed out</span></div>
+          <p class="subtitle lo-sub" role="status">
             ${isIdle
               ? "You were signed out automatically after a period of inactivity, for your security."
               : "Your session has ended. Any unsaved changes on the page you left were not submitted."}
           </p>
-          <a class="secondary-button" style="display:block;text-align:center;text-decoration:none;margin-top:8px" href="/login" data-link>Sign in again</a>
+          <a class="secondary-button lo-again" id="lo-again" href="/login" data-link>Sign in again</a>
         </div>
       </div>
     </div>`;
+  const again = container.querySelector("#lo-again");
+  if (again) again.focus();
 }

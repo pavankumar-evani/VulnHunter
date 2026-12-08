@@ -1,3 +1,13 @@
+// FAQ: direct answers about what this product does and does not do. The question and answer text is the FAQS array below, which must stay in step with
+// docs/FAQ.md (tests/test_docs_sync.py checks it); this page only changes how it is presented: searchable, grouped by topic, each answer deep-linkable
+// (/faq#slug), with a "was this helpful" note. The helpful votes are stored in this browser only and are never sent anywhere.
+import { escapeHtml } from "../dom.js";
+import { onCleanup, emptyState, debounce } from "../ui.js";
+import { copyText } from "../sxKit.js";
+import { pageHead, replaceSearch, pageActions } from "../mxKit.js";
+import { icon } from "../icons.js";
+import { buildFaq, searchFaq, faqCounts, FAQ_CATEGORIES } from "../adminLogic.js";
+
 export const title = "FAQ";
 
 const FAQS = [
@@ -741,15 +751,68 @@ const FAQS = [
     "See the Support page, or docs/SUPPORT.md in the repo."],
 ];
 
+const VOTE_KEY = "quanta.faq.votes";
+const readVotes = () => { try { return JSON.parse(window.localStorage.getItem(VOTE_KEY) || "{}"); } catch { return {}; } };
+const writeVotes = (v) => { try { window.localStorage.setItem(VOTE_KEY, JSON.stringify(v)); } catch { /* private window: the vote is simply not remembered */ } };
+const reEscape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 export async function render(container) {
-  container.innerHTML = `
-    <p class="subtitle">Direct answers about what this product does and doesn't do
-    today - no marketing language.</p>
-    <div class="faq-list">
-      ${FAQS.map(([q, a]) => `
-        <details class="faq-item">
-          <summary>${q}</summary>
-          <p>${a}</p>
-        </details>`).join("")}
-    </div>`;
+  const items = buildFaq(FAQS);
+  const counts = faqCounts(items);
+  const params = new URLSearchParams(window.location.search);
+  const st = { q: params.get("q") || "", cat: FAQ_CATEGORIES.includes(params.get("topic")) ? params.get("topic") : "", open: new Set(window.location.hash ? [decodeURIComponent(window.location.hash.slice(1))] : []), scrolled: false };
+  let votes = readVotes();
+  let alive = true;
+  onCleanup(() => { alive = false; });
+
+  container.innerHTML = `${pageHead({ title: "FAQ", sub: "Direct answers about what this product does and does not do today. No marketing language." })}
+    <div class="ad-bar"><label class="ad-search ad-grow"><span class="ui-sr">Search the FAQ</span>${icon("search", 15)}<input type="search" id="faq-q" placeholder="Search questions and answers" value="${escapeHtml(st.q)}" autocomplete="off"></label>
+      <button type="button" class="ui-btn ui-btn-ghost" id="faq-all">Expand all</button><button type="button" class="ui-btn ui-btn-ghost" id="faq-none">Collapse all</button></div>
+    <div class="ad-chips ad-topics" role="group" aria-label="Topics"><button type="button" class="ad-facet" data-topic="" aria-pressed="${st.cat === ""}"><span>All</span><b>${items.length}</b></button>
+      ${FAQ_CATEGORIES.filter((c) => counts[c]).map((c) => `<button type="button" class="ad-facet" data-topic="${escapeHtml(c)}" aria-pressed="${st.cat === c}"><span>${escapeHtml(c)}</span><b>${counts[c]}</b></button>`).join("")}</div>
+    <p class="ui-muted" id="faq-n" role="status"></p><div class="ad-faq" id="faq-list"></div>
+    <p class="ui-muted">Did not find it? Ask <a href="/ask" data-link>Ask Quanta</a> (free, searches this app's own content) or <a href="/support" data-link>open a ticket</a>.</p>`;
+  const list = container.querySelector("#faq-list");
+  const thanks = (v) => (v === "up" ? "Thanks, glad it helped." : v === "down" ? "Thanks. If you still need help, open a ticket." : "Was this helpful?");
+
+  function draw() {
+    if (!alive) return;
+    const rows = searchFaq(items, st.q, st.cat);
+    container.querySelector("#faq-n").textContent = `${rows.length} of ${items.length} answers${st.q ? ` match "${st.q}"` : ""}`;
+    if (!rows.length) { list.innerHTML = emptyState({ title: "No answer matches", body: "Try fewer words, or clear the topic.", actionLabel: "Open a ticket", actionHref: "/support" }); return; }
+    const words = st.q.trim().split(/\s+/).filter(Boolean);
+    const mark = (t) => { let out = escapeHtml(t); for (const w of words) out = out.replace(new RegExp(`(${reEscape(escapeHtml(w))})`, "ig"), "<mark>$1</mark>"); return out; };
+    const groups = new Map();
+    for (const r of rows) { if (!groups.has(r.category)) groups.set(r.category, []); groups.get(r.category).push(r); }
+    list.innerHTML = [...groups.entries()].map(([cat, rs]) => `<section class="ad-faq-group" aria-label="${escapeHtml(cat)}"><h3>${escapeHtml(cat)}</h3>${rs.map((r) => `<details class="ad-faq-item" id="${escapeHtml(r.slug)}" data-slug="${escapeHtml(r.slug)}"${st.open.has(r.slug) ? " open" : ""}>
+        <summary>${mark(r.question)}</summary><div class="ad-faq-a"><p>${mark(r.answer)}</p>
+        <div class="ad-faq-foot"><span class="ui-muted" data-vote-msg="${escapeHtml(r.slug)}">${thanks(votes[r.slug])}</span>
+          <button type="button" class="ui-btn ui-btn-ghost" data-vote="up" data-s="${escapeHtml(r.slug)}" aria-pressed="${votes[r.slug] === "up"}" aria-label="Yes, this was helpful">Yes</button>
+          <button type="button" class="ui-btn ui-btn-ghost" data-vote="down" data-s="${escapeHtml(r.slug)}" aria-pressed="${votes[r.slug] === "down"}" aria-label="No, this was not helpful">No</button>
+          <button type="button" class="ui-btn ui-btn-ghost" data-link-copy="${escapeHtml(r.slug)}" aria-label="Copy a link to this answer">Copy link</button></div></div></details>`).join("")}</section>`).join("");
+    const target = window.location.hash && document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
+    if (target && !st.scrolled) { st.scrolled = true; target.scrollIntoView({ block: "start" }); }
+  }
+  const sync = () => { const p = new URLSearchParams(); if (st.q) p.set("q", st.q); if (st.cat) p.set("topic", st.cat); replaceSearch(p.toString() ? `?${p}` : ""); };
+  container.querySelector("#faq-q").addEventListener("input", debounce((e) => { st.q = e.target.value; sync(); draw(); }, 150));
+  container.querySelector(".ad-topics").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-topic]"); if (!b) return;
+    st.cat = b.dataset.topic; container.querySelectorAll("[data-topic]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); sync(); draw();
+  });
+  container.querySelector("#faq-all").addEventListener("click", () => { list.querySelectorAll("details").forEach((d) => { d.open = true; st.open.add(d.dataset.slug); }); });
+  container.querySelector("#faq-none").addEventListener("click", () => { list.querySelectorAll("details").forEach((d) => { d.open = false; }); st.open.clear(); });
+  list.addEventListener("toggle", (e) => { const d = e.target; if (!d.dataset || !d.dataset.slug) return; if (d.open) st.open.add(d.dataset.slug); else st.open.delete(d.dataset.slug); }, true);
+  list.addEventListener("click", (e) => {
+    const v = e.target.closest("[data-vote]");
+    if (v) {
+      votes = { ...votes, [v.dataset.s]: v.dataset.vote }; writeVotes(votes);
+      list.querySelectorAll("[data-vote-msg]").forEach((m) => { if (m.dataset.voteMsg === v.dataset.s) m.textContent = thanks(v.dataset.vote); });
+      list.querySelectorAll("[data-vote]").forEach((b) => { if (b.dataset.s === v.dataset.s) b.setAttribute("aria-pressed", String(b.dataset.vote === v.dataset.vote)); });
+      return;
+    }
+    const c = e.target.closest("[data-link-copy]");
+    if (c) { copyText(`${window.location.origin}/faq#${c.dataset.linkCopy}`, "Link copied"); window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}#${c.dataset.linkCopy}`); }
+  });
+  pageActions([{ label: "FAQ: search the FAQ", icon: "faq", run: () => container.querySelector("#faq-q").focus() }]);
+  draw();
 }
