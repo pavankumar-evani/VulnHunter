@@ -144,7 +144,7 @@ export async function render(container) {
         try {
           const r = await api.iamPrecheck({ user: f.user.value, system: f.system.value, entitlement: f.entitlement.value });
           const tone = r.conflicts.length ? "bad" : precheckTone(r.verdict);
-          out.innerHTML = `<div class="ad-card ad-verdict ad-verdict-${tone}"><h3>${tone === "bad" ? "Conflict" : tone === "warn" ? "Needs review" : "No conflict found"}: ${escapeHtml(r.verdict)}</h3>${r.already_held ? "<p>They already hold this.</p>" : ""}${r.privileged ? "<p><strong>This looks like privileged access.</strong></p>" : ""}
+          out.innerHTML = `<div class="ad-card ad-verdict ad-verdict-${tone}"><h3>${tone === "bad" ? "Conflict: blocked until an exception is approved" : tone === "warn" ? "Needs review" : "No conflict found"}</h3>${r.already_held ? "<p>They already hold this.</p>" : ""}${r.privileged ? "<p><strong>This looks like privileged access.</strong></p>" : ""}
             ${r.conflicts.length ? `<ul class="ad-plan">${r.conflicts.map((c) => `<li>${severityChip(c.severity)} ${escapeHtml(c.name)}: conflicts with ${escapeHtml(c.conflicts_with)}</li>`).join("")}</ul>` : "<p>No conflict found in the access Quanta has loaded for this person.</p>"}</div>`;
         } catch (err) { out.innerHTML = ""; flash(err.message, "error"); }
       }),

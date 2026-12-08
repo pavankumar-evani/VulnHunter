@@ -418,6 +418,24 @@ class ShellLogic(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+@unittest.skipUnless(NODE, "node is not installed")
+class ModuleFocus(unittest.TestCase):
+    def test_a_module_overview_opens_its_module_even_without_an_overview_item(self):
+        # Administration has no "Module overview" entry in the sidebar, so /capabilities?area=admin used to leave the picker showing.
+        ids = call("nav.js", 'M.findModule("/capabilities", "?area=admin")?.id')
+        self.assertEqual(ids, "admin")
+        self.assertEqual(call("nav.js", 'M.findModule("/capabilities", "?area=soc")?.id'), "soc")
+
+    def test_all_modules_with_no_area_focuses_nothing(self):
+        self.assertIsNone(call("nav.js", 'M.findModule("/capabilities", "")?.id ?? null'))
+
+    def test_admin_only_pages_are_marked_by_their_tip_for_the_shell_to_hide(self):
+        src = (JS / "nav.js").read_text(encoding="utf-8")
+        self.assertIn('tip: "Admin-only', src)
+        shell = (JS / "shell.js").read_text(encoding="utf-8")
+        self.assertIn("data-admin-only", shell)  # the sidebar hides them from non-administrators; the server is still the boundary
+
+
 class SignInRedirect(unittest.TestCase):
     def test_only_paths_inside_the_app_are_followed(self):
         ok = ["/", "/queue?priority=High", "/admin/people"]

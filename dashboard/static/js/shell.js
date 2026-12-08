@@ -47,6 +47,7 @@ export function enhanceSidebar() {
   sb.querySelectorAll(".side-nav a[href]").forEach((a) => {
     const label = a.querySelector(".nav-label");
     const tip = a.getAttribute("data-tooltip") || "";
+    if (/^admin/i.test(tip)) a.dataset.adminOnly = "1"; // same convention the command palette uses; the server still enforces access
     if (label && !tip.startsWith(label.textContent.trim())) a.setAttribute("data-tooltip", `${label.textContent.trim().replace(/\s+/g, " ")}${tip ? `: ${tip}` : ""}`);
   });
   // Accent dots in the picker and the module switcher.
@@ -77,8 +78,17 @@ export function enhanceSidebar() {
     const html = `<div class="nav-group sh-pins"><div class="nav-group-label">Pinned</div><div class="nav-items">${resolved.map((it) => pinLink(it, it.path === cur || (!it.path.includes("?") && it.path === window.location.pathname && it.exact !== false && it.path !== "/"))).join("")}</div></div>`;
     sb.querySelector(".side-nav").insertAdjacentHTML("afterbegin", html);
   }
+  applyRoleVisibility();
   const foot = sb.querySelector(".sidebar-footer");
   if (foot && !foot.querySelector("[data-shortcuts]")) foot.insertAdjacentHTML("afterbegin", `<button type="button" class="sh-foot-btn" data-shortcuts aria-label="Keyboard shortcuts">${icon("faq", 14)}<span class="nav-label">Shortcuts <kbd>?</kbd></span></button>`);
+}
+
+// Pages whose tip says "Admin-only" are not listed for other people (they would only meet a refusal). A convenience, never the security boundary.
+let role = null;
+function applyRoleVisibility() {
+  const sb = document.getElementById("sidebar"); if (!sb) return;
+  const hide = role !== null && role !== "admin";
+  sb.querySelectorAll("a[data-admin-only]").forEach((a) => { const row = a.closest(".sh-navrow") || a; row.hidden = hide; });
 }
 
 function onSidebarClick(e) {
@@ -248,6 +258,8 @@ export function initShell() {
   mountCrumbs();
   mountPhoneChrome();
   document.getElementById("sidebar").addEventListener("click", onSidebarClick);
+  getCurrentUser().then((u) => { role = u ? u.role : null; applyRoleVisibility(); }).catch(() => {});
+  window.addEventListener("quanta-auth-changed", () => getCurrentUser(true).then((u) => { role = u ? u.role : null; applyRoleVisibility(); }).catch(() => {}));
   wireShortcuts();
   window.addEventListener("quanta-unread", (e) => setInboxDot((e.detail && e.detail.count) || 0));
 }

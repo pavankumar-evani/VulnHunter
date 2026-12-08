@@ -4,7 +4,7 @@
 
 /* ---------------------------------------------------------------- layout */
 .ad-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 4px 0 16px; }
-.ad-kpis-6 { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.ad-kpis-6 { grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); }
 .ad-split { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 18px; align-items: start; }
 .ad-split-settings { grid-template-columns: 200px minmax(0, 1fr); }
 .ad-split-wide { grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr); }
@@ -258,3 +258,7 @@ kbd { font: inherit; font-size: .74rem; padding: 0 5px; border: 1px solid var(--
   .ad-actions .ui-btn { flex: 1 1 auto; justify-content: center; }
 }
 @media (prefers-reduced-motion: reduce) { .ad-switch span { transition: none; } }
+
+/* People directory: the fixed-width metric columns leave the Person column about 40px when the facet column and an expanded sidebar share the width. A minimum
+   table width gives Person room and lets the wrapper scroll sideways instead of squeezing the name away. */
+#ad-table table.mx-grid { min-width: 840px; }

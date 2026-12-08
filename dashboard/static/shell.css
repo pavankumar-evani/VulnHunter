@@ -7,6 +7,7 @@
 .sidebar[data-module] .nav-focus-title { border-left: 3px solid var(--mod-accent); background: linear-gradient(90deg, rgba(255,255,255,.07), transparent); border-radius: 0 6px 6px 0; margin-right: 8px; padding-left: 15px; }
 .sidebar[data-module] .side-nav a.active { border-left-color: var(--mod-accent); }
 .sidebar .side-nav a:focus-visible, .sidebar .sh-pin:focus-visible, .sidebar .sh-foot-btn:focus-visible, .sidebar summary:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.sidebar .sh-navrow[hidden], .sidebar a[hidden] { display: none !important; }
 .sh-modlink { box-shadow: inset 3px 0 0 var(--acc, var(--brand-accent)); }
 .nav-locked.sh-modlink { box-shadow: none; }
 .nav-switch a.sh-modlink { padding-top: 6px; padding-bottom: 6px; font-size: .84rem; }
@@ -31,7 +32,9 @@
 .app-shell.sidebar-collapsed .sh-foot-btn { justify-content: center; }
 
 /* ---------------------------------------------------------------- breadcrumbs above the page title */
-.sh-titlebox { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 0 1 auto; }
+.sh-titlebox { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 0 0 auto; max-width: 45%; }
+@media (min-width: 721px) { .topbar-search { flex: 1 1 0; } }
+.sh-titlebox .page-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sh-crumbs ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; font-size: .74rem; color: rgba(255,255,255,.6); white-space: nowrap; overflow: hidden; }
 .sh-crumbs li { display: inline-flex; align-items: center; gap: 4px; min-width: 0; text-overflow: ellipsis; overflow: hidden; }
 .sh-crumbs li + li::before { content: "\203A"; opacity: .6; margin-right: 2px; }
@@ -110,6 +113,7 @@
 @media (max-width: 720px) {
   .app-shell .sidebar { position: fixed; left: 0; top: 0; bottom: 0; height: 100%; width: min(86vw, 320px); min-width: 0; z-index: 60; transform: translateX(-105%); transition: transform .22s var(--ui-ease, ease); box-shadow: none; visibility: hidden; }
   .app-shell.sh-drawer-open .sidebar { transform: translateX(0); box-shadow: 0 0 40px rgba(0,0,0,.5); visibility: visible; }
+  body:has(#env-banner) .app-shell .sidebar { top: 26px; height: calc(100% - 26px); }
   .sh-scrim { display: block; position: fixed; inset: 0; background: rgba(5, 12, 30, .55); z-index: 55; }
   .sh-scrim[hidden] { display: none; }
   /* The drawer always shows full labels, whatever the desktop rail preference is. */
@@ -130,12 +134,15 @@
   .sh-bb-dot[hidden] { display: none; }
   .content { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0)); }
   .sh-crumbs { display: none; }
-  .sh-titlebox { flex: 1 1 0; min-width: 0; }
+  /* The threat-intel banner is a full paragraph; on a phone keep it to a few lines so it does not push every page below the fold. */
+  #threat-tip-banner .threat-tip-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: .8rem; }
+  .sh-titlebox { flex: 1 1 0; min-width: 0; max-width: none; }
   .topbar .sh-titlebox .page-title { flex: 0 1 auto; min-width: 0; }
   .notif-dropdown { position: fixed; left: 8px; right: 8px; top: 56px; width: auto; max-width: none; }
   .account-dropdown { position: fixed; right: 8px; top: 56px; }
   #ui-toasts, .ui-toasts { bottom: 66px; }
   .ai-trend-fab { bottom: 70px; }
+  .app-shell.sh-drawer-open ~ .ai-trend-fab, .sh-drawer-open .ai-trend-fab, body:has(.sh-drawer-open) .ai-trend-fab { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-shell .sidebar, .sh-onb-bar i, .sh-pin { transition: none !important; }
