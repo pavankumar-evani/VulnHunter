@@ -1,525 +1,315 @@
+// Asset Inventory, rebuilt. Every asset with at least one finding, aggregated from the same findings the queue shows (not a separate CMDB). Faceted filters live in the URL, the table is
+// virtualised and sortable with a column chooser, a row opens a drawer where the owner, network info, environment and schedule are edited in place (optimistic, rolled back when the
+// server refuses), and ownership suggestions can be accepted one at a time or in bulk. The CMDB import is its own tab and keeps the same preview and apply calls.
 import { api } from "../api.js";
-import { escapeHtml, flash, openModal, closeModal } from "../dom.js";
-import { exportButtonsHtml, wireExportButtons } from "../export.js";
-import { columnPickerHtml, loadVisibleColumns, applyColumnVisibility, wireColumnPicker } from "../columnPicker.js";
-import { paginate, paginationHtml, wirePagination } from "../pagination.js";
+import { escapeHtml } from "../dom.js";
+import { chip, severityChip, emptyState, toast, onCleanup, debounce, tipAttr, openDrawer } from "../ui.js";
+import { modal } from "../sxKit.js";
+import { selectableTable, kpiStrip, tabBar, wireTabBar, pageActions, replaceSearch, readJson, writeJson, autoRefresh, popover, meter } from "../mxKit.js";
+import { pushReading, readingSeries } from "../moduleLogic.js";
+import { head, ageAndLive, setLiveMode, stampAge, selectField, searchField, checkField, chipsRow, loading, confirmDialog, callout } from "../infraKit.js";
+import {
+  ASSET_SPEC, parseAssetState, facetsToSearch, activeFacets, clearFacet, filterAssets, sortAssets, assetKpis, assetFacetCounts, applyAssetPatch, rollbackAsset, suggestionPatch,
+  validateIp, validateMac, eolOf, mapLimit, bulkPlan, BULK_MAX, TIER_ORDER, num,
+} from "../infraLogic.js";
 
 export const title = "Asset Inventory";
 
-const PAGE_SIZE = 20;
+const ENV = { prod: "Production", staging: "Staging", dev: "Dev", unknown: "Unknown" };
+const CADENCE = { weekly: "Weekly", monthly: "Monthly", quarterly: "Quarterly", "half-yearly": "Half-yearly", yearly: "Yearly", "on-demand": "On-demand" };
+const EOL = { eol: ["End of life", "critical"], "eol-soon": ["EOL soon", "warn"], supported: ["Supported", "good"], unknown: ["Unknown", "neutral"] };
+const TIER_TONE = { Critical: "critical", High: "high", Medium: "medium", Low: "low" };
+const TABS = [["inventory", "Inventory"], ["import", "Import from a CMDB export"]];
+const HIST = "quanta.assets.history";
 
-// Order matches the header row/assetRow() below - see columnPicker.js. This table is
-// more modest than Queue/Findings (12 columns, not 22+), so most stay visible by
-// default - only the two least immediately-actionable-at-a-glance columns start hidden.
-const ASSET_COLUMNS = [
-  { id: "asset", label: "Asset" },
-  { id: "type", label: "Type" },
-  { id: "ip", label: "IP Address" },
-  { id: "mac", label: "MAC Address", defaultVisible: false },
-  { id: "findings", label: "Findings" },
-  { id: "severity", label: "Highest Severity" },
-  { id: "kev", label: "KEV Exposure", defaultVisible: false },
-  { id: "risk", label: "Risk Score" },
-  { id: "environment", label: "Environment" },
-  { id: "schedule", label: "Remediation Schedule" },
-  { id: "owner", label: "Owner" },
-  { id: "team", label: "Team" },
-  { id: "eol", label: "EOL/EOS", defaultVisible: false },
-  { id: "edit", label: "Edit" },
-];
-
-const EXPORT_COLUMNS = [
-  { label: "Asset", value: (a) => a.name },
-  { label: "Type", value: (a) => a.type },
-  { label: "IP Address", value: (a) => a.ip },
-  { label: "IP Version", value: (a) => (a.ip_version ? `IPv${a.ip_version}` : "") },
-  { label: "MAC Address", value: (a) => a.mac },
-  { label: "OS", value: (a) => a.os },
-  { label: "Findings", value: (a) => a.finding_count },
-  { label: "Critical Findings", value: (a) => a.critical_count },
-  { label: "Highest Severity", value: (a) => a.highest_severity },
-  { label: "KEV Exposure", value: (a) => a.kev_count },
-  { label: "Impact Score", value: (a) => a.impact_score },
-  { label: "Likelihood Score", value: (a) => a.likelihood_score },
-  { label: "Risk Score", value: (a) => a.risk_score },
-  { label: "Risk Tier", value: (a) => a.risk_tier },
-  { label: "Facing", value: (a) => a.facing },
-  { label: "Environment", value: (a) => a.environment },
-  { label: "Remediation Schedule Override", value: (a) => (a.remediation_schedule && a.remediation_schedule.cadence) || "" },
-  { label: "Owner", value: (a) => a.owner },
-  { label: "Team", value: (a) => a.team },
-  { label: "EOL/EOS Status", value: (a) => a.eol_status && a.eol_status.status },
-  { label: "EOL/EOS Date", value: (a) => a.eol_status && a.eol_status.eol_date },
-];
-
-// Same badge-class convention as priority/severity everywhere else in this app -
-// risk_tier reuses the Critical/High/Medium/Low scale, not a separate one.
-function riskTierBadgeHtml(a) {
-  if (typeof a.risk_score !== "number") return `<span class="muted">—</span>`;
-  return `<span class="badge badge-${(a.risk_tier || "").toLowerCase()}" data-tooltip="Impact ${a.impact_score} × Likelihood ${a.likelihood_score} (NIST SP 800-30-inspired, not a certified assessment - see the FAQ)">${a.risk_score}</span>`;
-}
-
-// Real, dated vendor-lifecycle lookup (remediation/enrichment/eol_lookup.py) - never a
-// guessed date. "unknown" means this asset's OS string didn't match anything in that
-// small reference table, not that it's confirmed still supported.
-const EOL_BADGE_CLASS = { eol: "badge-critical", "eol-soon": "badge-medium", supported: "badge-auto_approvable" };
-const EOL_LABEL = { eol: "EOL", "eol-soon": "EOL soon", supported: "Supported" };
-
-function eolCellHtml(a) {
-  const eol = a.eol_status;
-  if (!eol || eol.status === "unknown") return `<span class="muted">Unknown</span>`;
-  const tooltip = `${eol.vendor} lifecycle - ${eol.eol_date} (${eol.source})`;
-  return `<span class="badge ${EOL_BADGE_CLASS[eol.status]}" data-tooltip="${escapeHtml(tooltip)}">${EOL_LABEL[eol.status]}</span>`;
-}
-
-// Pattern-matched (NOT machine learning - see pattern_recognition.py's module
-// docstring) owner/team suggestion for an unowned asset, based on hostname naming
-// convention, IP subnet, and asset-type matches against assets that already have an
-// owner. Never applied automatically - a one-click "Use" button on top of the
-// existing manual "Edit" flow, same non-authoritative posture as the ATT&CK tags and
-// compensating-control suggestions elsewhere in this app.
-function ownerCellHtml(a) {
-  if (a.owner) return escapeHtml(a.owner);
-  if (!a.suggestion) return `<span class="muted">Unassigned</span>`;
-  const pct = Math.round(a.suggestion.confidence * 100);
-  return `
-    <span class="muted">Unassigned</span>
-    <div class="asset-suggestion" data-tooltip="${escapeHtml(a.suggestion.reasons.join("; "))}">
-      Suggested: ${escapeHtml(a.suggestion.owner)} (${pct}% pattern match)
-      <button type="button" class="link-button" data-apply-suggestion="${escapeHtml(a.name)}">Use</button>
-    </div>`;
-}
-
-// Same manually-set, never-guessed convention as Risk's own facing classification -
-// drives the remediation policy engine's "dev" domain override (see
-// remediation/config/remediation_policy.yaml).
-const ENVIRONMENT_LABELS = { prod: "Production", staging: "Staging", dev: "Dev", unknown: "Unknown" };
-const ENVIRONMENT_BADGE_CLASS = { prod: "badge-critical", staging: "badge-medium", dev: "badge-auto_approvable", unknown: "badge-outline" };
-
-function environmentCellHtml(a) {
-  const env = a.environment || "unknown";
-  return `<span class="badge ${ENVIRONMENT_BADGE_CLASS[env] || "badge-outline"}">${escapeHtml(ENVIRONMENT_LABELS[env] || env)}</span>`;
-}
-
-// Same string-enum convention remediation_policy.yaml's own per-domain `cadence`
-// field already uses - an asset-level override (set here or in bulk via
-// /asset-policy) is directly interchangeable with a domain's default, shown on
-// /queue's own Cadence column with an "override" badge when this is set.
-const CADENCE_LABELS = {
-  weekly: "Weekly", monthly: "Monthly", quarterly: "Quarterly",
-  "half-yearly": "Half-yearly", yearly: "Yearly", "on-demand": "On-demand",
-};
-
-function scheduleCellHtml(a) {
-  const cadence = a.remediation_schedule && a.remediation_schedule.cadence;
-  if (!cadence) return `<span class="muted">Domain default</span>`;
-  return `<span class="badge badge-medium" data-tooltip="Overrides this asset's remediation-domain default cadence - see /asset-policy">${escapeHtml(CADENCE_LABELS[cadence] || cadence)}</span>`;
-}
-
-// IP/MAC come from whatever a scan finding reported, or a human-set override (see
-// asset_inventory.set_network_info) which always wins - see build_asset_inventory()'s
-// merge. ip_version (4/6/None) is computed server-side (pattern_recognition.ip_version,
-// via the real stdlib `ipaddress` module) so this page never re-implements IP parsing.
-function networkCellHtml(a) {
-  if (!a.ip) return `<span class="muted">Unknown</span>`;
-  const versionBadge = a.ip_version ? `<span class="badge badge-outline" style="margin-left:6px">IPv${a.ip_version}</span>` : "";
-  return `${escapeHtml(a.ip)}${versionBadge}`;
-}
-
-function macCellHtml(a) {
-  return a.mac ? `<code>${escapeHtml(a.mac)}</code>` : `<span class="muted">Unknown</span>`;
-}
-
-function assetRow(a) {
-  const kev = a.kev_count > 0
-    ? `<span class="badge badge-critical">${a.kev_count} KEV</span>`
-    : `<span class="muted">—</span>`;
-  const severity = a.highest_severity
-    ? `<span class="badge badge-${a.highest_severity.toLowerCase()}">${escapeHtml(a.highest_severity)}</span>`
-    : `<span class="muted">—</span>`;
-  return `
-    <tr data-asset-name="${escapeHtml(a.name)}">
-      <td data-col="asset">${escapeHtml(a.name)}</td>
-      <td data-col="type" class="asset-type-cell">${escapeHtml(a.type)}</td>
-      <td data-col="ip">${networkCellHtml(a)}</td>
-      <td data-col="mac">${macCellHtml(a)}</td>
-      <td data-col="findings">${a.finding_count}</td>
-      <td data-col="severity">${severity}</td>
-      <td data-col="kev">${kev}</td>
-      <td data-col="risk">${riskTierBadgeHtml(a)}</td>
-      <td data-col="environment">${environmentCellHtml(a)}</td>
-      <td data-col="schedule">${scheduleCellHtml(a)}</td>
-      <td data-col="owner">${ownerCellHtml(a)}</td>
-      <td data-col="team">${a.team ? escapeHtml(a.team) : `<span class="muted">—</span>`}</td>
-      <td data-col="eol">${eolCellHtml(a)}</td>
-      <td data-col="edit"><button type="button" class="link-button" data-edit-owner="${escapeHtml(a.name)}">Edit</button></td>
-    </tr>`;
-}
-
-function columnSelect(fieldName, label, headers, selected) {
-  return `
-    <label>${label}
-      <select name="${fieldName}">
-        <option value="">(none)</option>
-        ${headers.map((h) => `<option value="${escapeHtml(h)}" ${h === selected ? "selected" : ""}>${escapeHtml(h)}</option>`).join("")}
-      </select>
-    </label>`;
-}
-
-function reconciledRow(entry, groupLabel) {
-  return `
-    <tr data-reconciled-row>
-      <td><span class="badge ${groupLabel === "Matched" ? "badge-auto_approvable" : "badge-manual_only"}">${groupLabel}</span></td>
-      <td>${escapeHtml(entry.asset_name)}</td>
-      <td><input type="text" class="reconciled-owner" value="${escapeHtml(entry.owner)}"></td>
-      <td><input type="text" class="reconciled-team" value="${escapeHtml(entry.team)}"></td>
-    </tr>`;
-}
-
-// Reads ?risk_tier=Critical,High and/or ?owner=unassigned from the URL (the deep-link
-// Overview's own risk-scoring tiles/charts use via wireChartLinks()) and filters the
-// real assets list client-side - not a new data source, just a pre-applied view over
-// the same /api/assets response this page always shows. No dropdown UI yet (a bigger,
-// separate feature); "Clear filter" always returns to the full unfiltered list.
-function filtersFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const riskTierParam = params.get("risk_tier");
-  return {
-    riskTiers: riskTierParam ? riskTierParam.split(",").map((t) => t.trim()).filter(Boolean) : null,
-    ownerFilter: params.get("owner"), // "unassigned" is the only real value used today
-  };
-}
-
-function applyUrlFilters(assets, filters) {
-  return assets.filter((a) => {
-    if (filters.riskTiers && !filters.riskTiers.includes(a.risk_tier)) return false;
-    if (filters.ownerFilter === "unassigned" && a.owner) return false;
-    return true;
-  });
-}
-
-function activeFilterBannerHtml(filters, shownCount, totalCount) {
-  if (!filters.riskTiers && !filters.ownerFilter) return "";
-  const parts = [];
-  if (filters.riskTiers) parts.push(`risk tier: ${filters.riskTiers.join(" or ")}`);
-  if (filters.ownerFilter === "unassigned") parts.push("no owner assigned");
-  return `
-    <div class="callout callout-warn" style="margin-bottom:12px">
-      Showing ${shownCount} of ${totalCount} asset(s) - filtered by ${escapeHtml(parts.join(", "))}
-      (from a link elsewhere in the app).
-      <a href="/assets" data-link>Clear filter</a>
-    </div>`;
-}
+const riskCell = (a) => (typeof a.risk_score === "number"
+  ? `<span class="if-risk" ${tipAttr(`Impact ${a.impact_score} x Likelihood ${a.likelihood_score}. A NIST SP 800-30 inspired score, not a certified assessment.`)}>${severityChip(a.risk_tier)}<strong>${a.risk_score}</strong></span>` : '<span class="ui-muted">-</span>');
 
 export async function render(container) {
-  container.innerHTML = `<div class="empty-state">Loading…</div>`;
-  const { assets: allAssets } = await api.assetsList();
-  const filters = filtersFromUrl();
-  const assets = applyUrlFilters(allAssets, filters);
-  const visibleColumns = loadVisibleColumns("assets", ASSET_COLUMNS);
-  let page = 1;
-  // A global-search asset match (search.js) or any other link elsewhere in this app
-  // deep-links here with ?highlight=<asset-name> - jump to that asset's real page (same
-  // one-time scroll-and-mark pattern queue.js uses for findings) if it's not on page 1.
-  const highlightName = new URLSearchParams(window.location.search).get("highlight");
-  if (highlightName) {
-    const idx = assets.findIndex((a) => a.name === highlightName);
-    if (idx !== -1) page = Math.floor(idx / PAGE_SIZE) + 1;
+  let alive = true;
+  onCleanup(() => { alive = false; });
+  const $ = (s) => container.querySelector(s);
+  const qs = new URLSearchParams(window.location.search);
+  const S = { f: parseAssetState(window.location.search), tab: qs.get("tab") === "import" ? "import" : "inventory", assets: [], table: null, selected: new Set(), loadedAt: 0, busy: 0, loading: false, drawer: null, csv: "", preview: null, entries: new Map() };
+  const highlight = qs.get("highlight");
+  const labels = { q: "Search", type: "Type", tier: "Risk tier", env: "Environment", owner: "Owner", eol: "Lifecycle", kev: "KEV exposure" };
+
+  container.innerHTML = `<div class="sx-page mx-page if-page">${head({ title: "Asset inventory", sub: "Every asset with at least one finding against it, aggregated from the same findings the remediation queue shows. Ownership is stored locally and is not a sync from a CMDB.", rightHtml: `<span id="if-meta">${ageAndLive(Date.now())}</span>` })}<div id="as-tabs"></div><div id="as-body">${loading(5)}</div></div>`;
+  const body = () => $("#as-body");
+  const urlNow = () => replaceSearch(facetsToSearch(S.f, ASSET_SPEC, { tab: S.tab === "import" ? "import" : "" }));
+
+  async function load() {
+    const d = await api.assetsList();
+    if (!alive) return false;
+    S.assets = d.assets; S.loadedAt = Date.now();
+    return true;
   }
-  let hasScrolledToHighlight = false;
+  const view = () => sortAssets(filterAssets(S.assets, S.f), S.f.sort, S.f.dir);
 
-  container.innerHTML = `
-    <p class="subtitle">
-      Every asset with at least one finding against it, aggregated from
-      <code>remediation/output/normalized-findings.json</code> - not a separate CMDB, a
-      real live query over the same data the Queue and Overview pages already read.
-    </p>
+  // ---------------------------------------------------------------- inventory tab
+  function paintKpis() {
+    const k = assetKpis(S.assets);
+    const hist = pushReading(readJson(HIST, []), { total: k.total, critical: k.critical, kev: k.kev, unowned: k.unowned, eol: k.eol });
+    writeJson(HIST, hist);
+    const t = (key, label, value, extra = {}) => { const s = readingSeries(hist, (r) => r[key]); return { key, label, value, goodWhen: "down", previous: s.previous ?? undefined, spark: s.values.length > 1 ? s.values : undefined, ...extra }; };
+    kpiStrip($("#as-kpis"), [
+      t("total", "Assets", k.total, { filterable: false, goodWhen: "up", hint: "Assets with at least one finding. The trend is from earlier visits in this browser." }),
+      t("critical", "High or critical risk", k.critical, { tone: k.critical ? "danger" : "good", pressed: S.f.tier === "Critical,High" }),
+      t("kev", "With KEV findings", k.kev, { tone: k.kev ? "danger" : "good", pressed: S.f.kev }),
+      t("unowned", "No owner", k.unowned, { tone: k.unowned ? "warn" : "good", pressed: S.f.owner === "unowned" }),
+      t("suggested", "Owner suggested", k.suggested, { tone: "", pressed: S.f.owner === "suggested", goodWhen: "down", hint: "Unowned assets with a pattern-matched suggestion (hostname, subnet or asset type shared with an owned asset). Never applied automatically." }),
+      t("eol", "End of life or soon", k.eol, { tone: k.eol ? "warn" : "good", pressed: S.f.eol === "eol" }),
+    ], (key) => {
+      if (key === "critical") S.f.tier = S.f.tier === "Critical,High" ? "" : "Critical,High";
+      else if (key === "kev") S.f.kev = !S.f.kev;
+      else if (key === "unowned") S.f.owner = S.f.owner === "unowned" ? "" : "unowned";
+      else if (key === "suggested") S.f.owner = S.f.owner === "suggested" ? "" : "suggested";
+      else if (key === "eol") S.f.eol = S.f.eol === "eol" ? "" : "eol";
+      update();
+    });
+  }
+  function toolbar() {
+    const fc = assetFacetCounts(S.assets);
+    return `<div class="sx-toolbar if-bar-tools" role="search" aria-label="Filter assets">${searchField("q", S.f.q, "Name, IP, MAC, OS, owner")}
+      ${selectField("type", "Type", [{ value: "", label: "All types" }, ...fc.types.map((t) => ({ value: t.value, label: `${t.value} (${t.count})` }))], S.f.type)}
+      ${selectField("env", "Environment", [{ value: "", label: "Any" }, ...Object.entries(ENV).map(([v, l]) => ({ value: v, label: l }))], S.f.env)}
+      ${selectField("owner", "Owner", [{ value: "", label: "Any" }, { value: "owned", label: "Has an owner" }, { value: "unowned", label: "No owner" }, { value: "suggested", label: "Owner suggested" }], S.f.owner)}
+      ${selectField("eol", "Lifecycle", [{ value: "", label: "Any" }, ...Object.entries(EOL).map(([v, l]) => ({ value: v, label: l[0] }))], S.f.eol)}
+      ${checkField("kev", "KEV only", S.f.kev)}</div>
+      <div class="if-tiers" role="group" aria-label="Risk tier">${TIER_ORDER.map((t) => { const n = fc.tiers.find((x) => x.value === t).count; const on = S.f.tier.split(",").includes(t); return `<button type="button" class="if-tier if-tier-${t.toLowerCase()}" data-tier="${t}" aria-pressed="${on}">${t}<span class="sx-seg-n">${n}</span></button>`; }).join("")}</div><div id="as-chips"></div><div id="as-bulk" class="mx-bulk" hidden></div>`;
+  }
+  function columns() {
+    return [
+      { key: "n", label: "Asset", width: 230, sortKey: "name", csv: (a) => a.name, render: (a) => `<strong class="mx-clip" title="${escapeHtml(a.name)}">${escapeHtml(a.name)}</strong><div class="mx-sub" title="${escapeHtml(a.os || "")}">${escapeHtml(a.os || "")}</div>` },
+      { key: "t", label: "Type", width: 130, sortKey: "type", csv: (a) => a.type, render: (a) => chip(a.type || "unknown", { tone: "neutral" }) },
+      { key: "ip", label: "IP address", width: 140, sortKey: "ip", csv: (a) => a.ip || "", render: (a) => (a.ip ? `${escapeHtml(a.ip)}${a.ip_version ? ` <span class="mx-sub">IPv${a.ip_version}</span>` : ""}` : '<span class="ui-muted">unknown</span>') },
+      { key: "mac", label: "MAC", width: 140, hidden: true, csv: (a) => a.mac || "", render: (a) => (a.mac ? `<code>${escapeHtml(a.mac)}</code>` : '<span class="ui-muted">unknown</span>') },
+      { key: "f", label: "Findings", width: 90, sortKey: "findings", align: "right", csv: (a) => a.finding_count, render: (a) => `${num(a.finding_count)}<div class="mx-sub">${num(a.critical_count)} critical</div>` },
+      { key: "s", label: "Highest", width: 100, sortKey: "severity", csv: (a) => a.highest_severity || "", render: (a) => (a.highest_severity ? severityChip(a.highest_severity) : '<span class="ui-muted">-</span>') },
+      { key: "k", label: "KEV", width: 76, sortKey: "kev", align: "right", csv: (a) => a.kev_count, render: (a) => (a.kev_count > 0 ? chip(`${a.kev_count} KEV`, { tone: "critical" }) : '<span class="ui-muted">-</span>') },
+      { key: "r", label: "Risk", width: 120, sortKey: "risk", csv: (a) => a.risk_score ?? "", render: riskCell },
+      { key: "e", label: "Environment", width: 120, sortKey: "env", csv: (a) => a.environment || "unknown", render: (a) => chip(ENV[a.environment || "unknown"] || a.environment, { tone: a.environment === "prod" ? "critical" : a.environment === "staging" ? "warn" : "neutral" }) },
+      { key: "sc", label: "Schedule", width: 120, hidden: true, csv: (a) => (a.remediation_schedule && a.remediation_schedule.cadence) || "", render: (a) => (a.remediation_schedule && a.remediation_schedule.cadence ? chip(CADENCE[a.remediation_schedule.cadence] || a.remediation_schedule.cadence, { tone: "warn", title: "Overrides the remediation-domain default cadence" }) : '<span class="ui-muted">domain default</span>') },
+      { key: "o", label: "Owner", width: 230, sortKey: "owner", csv: (a) => a.owner || "", render: (a) => (a.owner ? escapeHtml(a.owner) : a.suggestion ? `<span class="mx-unowned">none</span><div class="mx-sub" ${tipAttr(a.suggestion.reasons.join("; "))}>Suggested ${escapeHtml(a.suggestion.owner)} (${Math.round(a.suggestion.confidence * 100)}%) <button type="button" class="if-link" data-use="${escapeHtml(a.name)}">Use</button></div>` : '<span class="mx-unowned">none</span>') },
+      { key: "tm", label: "Team", width: 120, sortKey: "team", csv: (a) => a.team || "", render: (a) => (a.team ? escapeHtml(a.team) : '<span class="ui-muted">-</span>') },
+      { key: "l", label: "Lifecycle", width: 110, sortKey: "eol", csv: (a) => eolOf(a), render: (a) => { const e = EOL[eolOf(a)] || EOL.unknown; return chip(e[0], { tone: e[1], title: a.eol_status && a.eol_status.eol_date ? `${a.eol_status.vendor} lifecycle, ${a.eol_status.eol_date} (${a.eol_status.source})` : "No confident match in the lifecycle table. Never a guessed date." }); } },
+    ];
+  }
+  function paintBulk() {
+    const el = $("#as-bulk");
+    if (!el) return;
+    const n = S.selected.size;
+    el.hidden = !n;
+    if (!n) { el.innerHTML = ""; return; }
+    const plan = bulkPlan(S.selected, S.assets, "suggestion");
+    el.innerHTML = `<div class="mx-bulk-in" role="region" aria-label="Bulk actions"><strong>${n.toLocaleString()} selected</strong>
+      <button type="button" class="ui-btn sx-btn-sm" data-bulk="owner">Set owner and team</button>
+      <button type="button" class="ui-btn sx-btn-sm" data-bulk="env">Set environment</button>
+      <button type="button" class="ui-btn sx-btn-sm" data-bulk="suggest" ${plan.usable.length ? "" : "disabled"}>Use suggested owner (${plan.usable.length})</button>
+      <button type="button" class="ui-btn ui-btn-ghost sx-btn-sm" data-bulk="clear">Clear selection</button>${n > BULK_MAX ? `<span class="ui-muted mx-sub">Bulk edits are limited to ${BULK_MAX} at a time.</span>` : ""}</div>`;
+  }
+  function update(urlToo = true) {
+    if (urlToo) urlNow();
+    const rows = view();
+    paintKpis();
+    const q = $("#q"); if (q && document.activeElement !== q) q.value = S.f.q;
+    for (const id of ["type", "env", "owner", "eol"]) { const el = $(`#${id}`); if (el) el.value = S.f[id]; }
+    const k = $("#kev"); if (k) k.checked = S.f.kev;
+    container.querySelectorAll("[data-tier]").forEach((b) => b.setAttribute("aria-pressed", String(S.f.tier.split(",").includes(b.dataset.tier))));
+    $("#as-chips").innerHTML = chipsRow(activeFacets(S.f, ASSET_SPEC, labels).filter((c) => !["sort", "dir"].includes(c.key)));
+    S.rows = rows;
+    S.table.setRows(rows); S.table.setSort({ key: S.f.sort, dir: S.f.dir });
+    $("#as-count").textContent = `${rows.length.toLocaleString()} of ${S.assets.length.toLocaleString()} assets`;
+  }
+  function inventory() {
+    body().innerHTML = `<div id="as-kpis" class="sx-kpis mx-kpis"></div>${toolbar()}<p class="ui-muted mx-sub" id="as-count" role="status" aria-live="polite"></p><div id="as-table"></div>
+      <details class="mx-notes"><summary class="ui-muted">How these numbers are made</summary><div class="mx-notes-body"><p>Owner suggestions are a transparent pattern match (hostname convention, IP subnet, asset type shared with an owned asset), not machine learning, and are never applied without a click. Lifecycle comes from a small table of publicly documented vendor dates matched to the OS string; Unknown means no confident match. Risk is Impact x Likelihood from severity, CVSS, asset criticality, KEV, EPSS, exploit criteria and lifecycle (<code>risk_scoring_rules.yaml</code>), an illustrative score and not a certified assessment.</p></div></details>`;
+    S.table = selectableTable($("#as-table"), {
+      rows: [], rowKey: (a) => a.name, caption: "Asset inventory", csvName: "quanta-asset-inventory", storageKey: "assets", rowHeight: 60, maxHeight: 600, virtualAt: 120, selectable: true, sort: { key: S.f.sort, dir: S.f.dir },
+      columns: columns(), onSort: (k) => { S.f.dir = S.f.sort === k && S.f.dir === "desc" ? "asc" : "desc"; S.f.sort = k; update(); },
+      onOpen: (a) => openAsset(a.name), onSelection: (set) => { S.selected = set; paintBulk(); },
+      emptyHtml: emptyState({ title: "No assets match", body: S.assets.length ? "Loosen a filter, or clear them all." : "Assets appear when findings are ingested. Connect a scanner or an asset-discovery source and run a sync.", actionLabel: S.assets.length ? "" : "Connect a source", actionHref: S.assets.length ? "" : "/connections", iconName: "infra" }),
+    });
+    update(false);
+    if (highlight) { const i = S.table.scrollToKey(highlight); if (i >= 0) openAsset(highlight); }
+  }
 
-    ${activeFilterBannerHtml(filters, assets.length, allAssets.length)}
-
-    <details class="cmdb-import">
-      <summary>Import owner/team from a CMDB export (CSV)</summary>
-      <p class="filter-count" style="margin:8px 0">
-        Upload a CSV export of your asset details - column names are guessed (keyword
-        heuristic, adjust below if wrong), then reconciled against the real asset list
-        above. "Excel" here means CSV, which Excel exports/opens natively - see the FAQ.
-      </p>
-      <form class="run-form" id="cmdb-upload-form">
-        <label>CSV file<input type="file" name="file" accept=".csv,text/csv" required></label>
-        <button type="submit">Preview Import</button>
-      </form>
-      <div id="cmdb-preview"></div>
-    </details>
-
-    <div class="table-toolbar">
-      ${exportButtonsHtml("assets")}
-      ${columnPickerHtml("assets", ASSET_COLUMNS, visibleColumns)}
-    </div>
-
-    <p class="filter-count" id="assets-count" style="margin:-4px 0 8px"></p>
-    <div class="table-scroll">
-      <table class="data-table" id="assets-table">
-        <thead>
-          <tr>
-            <th data-col="asset">Asset</th><th data-col="type">Type</th><th data-col="ip">IP Address</th><th data-col="mac">MAC Address</th><th data-col="findings">Findings</th><th data-col="severity">Highest Severity</th>
-            <th data-col="kev">KEV Exposure</th><th data-col="risk">Risk Score</th><th data-col="environment">Environment</th><th data-col="schedule">Remediation Schedule</th><th data-col="owner">Owner</th><th data-col="team">Team</th><th data-col="eol">EOL/EOS</th><th data-col="edit"></th>
-          </tr>
-        </thead>
-        <tbody id="assets-body"></tbody>
-      </table>
-    </div>
-    <div id="assets-pagination"></div>
-
-    <div class="callout">
-      Ownership is stored locally in
-      <code>remediation/inventory/asset_ownership.json</code> - a real, editable file
-      (same pattern as <code>priority_rules.yaml</code>), not a sync from a real
-      CMDB/asset-management system. See the module docstring for what a production
-      version would need instead. Unassigned assets may show a <strong>pattern-matched
-      suggestion</strong> (hostname naming convention, IP subnet, or asset type shared
-      with an already-owned asset) - a transparent heuristic, not machine learning
-      (the dataset here is far too small to train anything real on), never applied
-      automatically. Hover a suggestion to see exactly why it was made.
-      <strong>EOL/EOS</strong> status comes from a small, real table of publicly
-      documented vendor lifecycle dates
-      (<code>remediation/enrichment/eol_lookup.py</code>), matched against the asset's
-      OS string - "Unknown" means no confident match, never a guessed date.
-      <strong>Risk Score</strong> (hover a badge for its Impact/Likelihood breakdown) is
-      a NIST SP 800-30-inspired Impact × Likelihood score computed from this asset's
-      real severity/CVSS, asset criticality, CISA KEV listing, EPSS, exploit-criteria
-      matches, and EOL/EOS status (<code>remediation/enrichment/risk_scoring.py</code>,
-      configurable in <code>remediation/config/risk_scoring_rules.yaml</code>) - an
-      illustrative, disclosed simplification, not a certified RMF/800-30 assessment.
-    </div>`;
-
-  let visibleColumnsState = visibleColumns;
-
-  function renderRows() {
-    const paged = paginate(assets, page, PAGE_SIZE);
-    page = paged.page;
-    const tbody = container.querySelector("#assets-body");
-    tbody.innerHTML = paged.rows.length
-      ? paged.rows.map(assetRow).join("")
-      : `<tr><td colspan="${ASSET_COLUMNS.length}" class="empty-state">No assets match the current filter.</td></tr>`;
-    applyColumnVisibility(container.querySelector("#assets-table"), visibleColumnsState);
-    const paginationEl = container.querySelector("#assets-pagination");
-    if (paginationEl) paginationEl.innerHTML = paginationHtml(paged.page, paged.totalPages);
-    const countEl = container.querySelector("#assets-count");
-    if (countEl) countEl.textContent = `${assets.length} asset(s)`;
-
-    // A global-search asset match (search.js) or any other link elsewhere in this app
-    // deep-links here with ?highlight=<asset-name> - same one-time scroll-and-mark
-    // pattern queue.js/exceptions.js already use for findings; page was already jumped
-    // to this asset's real page above, before the first render.
-    if (highlightName && !hasScrolledToHighlight) {
-      const row = container.querySelector(`[data-asset-name="${CSS.escape(highlightName)}"]`);
-      if (row) {
-        row.classList.add("row-highlight");
-        row.scrollIntoView({ behavior: "smooth", block: "center" });
-        hasScrolledToHighlight = true;
-      }
+  // ---------------------------------------------------------------- editing with optimistic updates
+  async function saveAsset(name, fields) {
+    const before = S.assets.find((a) => a.name === name);
+    if (!before) return false;
+    const patch = { owner: fields.owner || null, team: fields.team || null, ip: fields.ip || null, mac: fields.mac || null, environment: fields.environment, remediation_schedule: fields.cadence ? { cadence: fields.cadence } : null };
+    const { next, prev } = applyAssetPatch(S.assets, name, patch);
+    S.assets = next; S.busy += 1; update(false);
+    try {
+      if ((before.owner || "") !== (fields.owner || "") || (before.team || "") !== (fields.team || "")) await api.assetSetOwner(name, { owner: fields.owner, team: fields.team });
+      if ((before.ip || "") !== (fields.ip || "") || (before.mac || "") !== (fields.mac || "")) await api.assetSetNetworkInfo(name, { ip: fields.ip, mac: fields.mac });
+      if ((before.environment || "unknown") !== fields.environment) await api.assetSetEnvironment(name, fields.environment);
+      if (((before.remediation_schedule || {}).cadence || "") !== (fields.cadence || "")) await api.setAssetRemediationSchedule(name, fields.cadence || null, null);
+      toast(`Saved ${name}.`, { tone: "good", ms: 2800 });
+      return true;
+    } catch (err) {
+      S.assets = rollbackAsset(S.assets, prev); update(false);
+      toast(`Not saved: ${err.message}. ${name} is back as it was.`, { tone: "bad", ms: 7000 });
+      return false;
+    } finally { S.busy -= 1; }
+  }
+  async function useSuggestion(name) {
+    const a = S.assets.find((x) => x.name === name);
+    if (!a || !a.suggestion) return;
+    const patch = suggestionPatch(a);
+    const { next, prev } = applyAssetPatch(S.assets, name, patch);
+    S.assets = next; S.busy += 1; update(false);
+    try { await api.assetSetOwner(name, { owner: patch.owner, team: patch.team }); toast(`${patch.owner} is now the owner of ${name}.`, { tone: "good", ms: 3500 }); }
+    catch (err) { S.assets = rollbackAsset(S.assets, prev); update(false); toast(`Not applied: ${err.message}`, { tone: "bad", ms: 7000 }); }
+    finally { S.busy -= 1; }
+  }
+  async function runBulk(kind) {
+    if (kind === "clear") { S.table.clearSelection(); return; }
+    const plan = bulkPlan(S.selected, S.assets, kind === "suggest" ? "suggestion" : "all");
+    if (!plan.usable.length) { toast("Nothing in the selection can be changed that way.", { tone: "warn" }); return; }
+    let work;
+    if (kind === "owner") {
+      const r = await modal({ title: `Set owner and team on ${plan.usable.length} asset(s)`, confirmLabel: "Apply", body: `<label class="if-field if-wide"><span>Owner</span><input class="sx-field" name="owner" autocomplete="off"></label><label class="if-field if-wide"><span>Team</span><input class="sx-field" name="team" autocomplete="off"></label><p class="ui-muted">Leave a field empty to leave it unchanged. ${plan.truncated ? `Only the first ${BULK_MAX} are changed.` : ""}</p>`, collect: (d) => ({ owner: d.querySelector("[name=owner]").value.trim(), team: d.querySelector("[name=team]").value.trim() }), validate: (d) => (d.querySelector("[name=owner]").value.trim() || d.querySelector("[name=team]").value.trim() ? "" : "Give an owner, a team or both.") });
+      if (!r) return;
+      work = { patch: (a) => ({ ...(r.owner ? { owner: r.owner } : {}), ...(r.team ? { team: r.team } : {}) }), call: (a) => api.assetSetOwner(a.name, { owner: r.owner || a.owner || "", team: r.team || a.team || "" }), label: "owner" };
+    } else if (kind === "env") {
+      const r = await modal({ title: `Set environment on ${plan.usable.length} asset(s)`, confirmLabel: "Apply", body: `<label class="if-field if-wide"><span>Environment</span><select class="sx-field" name="env">${Object.entries(ENV).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label><p class="ui-muted">Environment drives the remediation policy engine's treatment of non-production assets.</p>`, collect: (d) => d.querySelector("[name=env]").value });
+      if (!r) return;
+      work = { patch: () => ({ environment: r }), call: (a) => api.assetSetEnvironment(a.name, r), label: "environment" };
+    } else {
+      const ok = await confirmDialog({ title: `Use the suggested owner on ${plan.usable.length} asset(s)?`, confirmLabel: "Apply suggestions", body: `<p>Each asset gets the owner and team its own suggestion names. Suggestions are pattern matches, so spot-check a few first.</p><ul class="mx-list">${plan.usable.slice(0, 5).map((a) => `<li>${escapeHtml(a.name)}: ${escapeHtml(a.suggestion.owner)} (${Math.round(a.suggestion.confidence * 100)}%)</li>`).join("")}${plan.usable.length > 5 ? `<li>and ${plan.usable.length - 5} more</li>` : ""}</ul>` });
+      if (!ok) return;
+      work = { patch: (a) => suggestionPatch(a), call: (a) => api.assetSetOwner(a.name, { owner: a.suggestion.owner, team: a.suggestion.team || a.team || "" }), label: "owner" };
     }
+    const before = new Map(plan.usable.map((a) => [a.name, a]));
+    S.assets = S.assets.map((a) => (before.has(a.name) ? { ...a, ...work.patch(a) } : a)); S.busy += 1; update(false);
+    toast(`Applying to ${plan.usable.length} asset(s)...`, { tone: "info", ms: 2500 });
+    const res = await mapLimit(plan.usable, 5, (a) => work.call(a));
+    const failed = res.filter((r) => !r.ok);
+    if (failed.length) { const bad = new Set(failed.map((r) => r.item.name)); S.assets = S.assets.map((a) => (bad.has(a.name) ? before.get(a.name) : a)); }
+    S.busy -= 1; update(false); S.table.clearSelection();
+    toast(failed.length ? `${res.length - failed.length} changed, ${failed.length} failed and were put back (${failed[0].error.message}).` : `Changed ${work.label} on ${res.length} asset(s).`, { tone: failed.length ? "warn" : "good", ms: 6000 });
   }
 
-  wireExportButtons(container, "assets", {
-    getRows: () => assets,
-    columns: EXPORT_COLUMNS,
-    filenameBase: "quanta-asset-inventory",
-  });
-  wireColumnPicker(container, "assets", (visible) => {
-    visibleColumnsState = visible;
-    applyColumnVisibility(container.querySelector("#assets-table"), visibleColumnsState);
-  });
-  wirePagination(container, (p) => { page = p; renderRows(); });
-  renderRows();
-
-  // Delegated on the outer container (survives renderRows()'s tbody replacement on
-  // every page change) - same "wire once, works for rows created later" pattern
-  // queue.js's finding-id-link listener already uses. Both actions below can call
-  // render(container) again on success (a full re-fetch+re-render), which would
-  // otherwise stack a duplicate copy of this same listener on the persistent #app node
-  // every time - apply-suggestion fires api.assetSetOwner directly with no modal gate
-  // in between, so a stacked duplicate would mean a real duplicate API call per click,
-  // not just harmless DOM churn. Stashing the handler on the container and removing any
-  // previous copy first keeps exactly one attached.
-  if (container._assetsClickHandler) {
-    container.removeEventListener("click", container._assetsClickHandler);
+  // ---------------------------------------------------------------- asset drawer
+  function openAsset(name) {
+    const a = S.assets.find((x) => x.name === name);
+    if (!a) return;
+    const e = EOL[eolOf(a)] || EOL.unknown;
+    const cad = (a.remediation_schedule && a.remediation_schedule.cadence) || "";
+    const dr = openDrawer({ title: a.name, width: 560, html: `<div class="mx-drawer-meta">${chip(a.type || "unknown", { tone: "neutral" })}${typeof a.risk_score === "number" ? severityChip(a.risk_tier) : ""}${chip(e[0], { tone: e[1] })}${a.kev_count > 0 ? chip(`${a.kev_count} KEV`, { tone: "critical" }) : ""}</div>
+      <p class="ui-muted">${escapeHtml(a.os || "")}</p>
+      <dl class="mx-facts"><div class="mx-fact"><dt>Findings</dt><dd>${num(a.finding_count)} (${num(a.critical_count)} critical)</dd></div>
+        ${typeof a.risk_score === "number" ? `<div class="mx-fact"><dt>Risk score</dt><dd>${a.risk_score} <span class="ui-muted">= impact ${a.impact_score} x likelihood ${a.likelihood_score}</span> ${meter(a.risk_score / 100, { label: `Risk ${a.risk_score} of 100` })}</dd></div>` : ""}
+        <div class="mx-fact"><dt>Facing</dt><dd>${escapeHtml(a.facing || "unknown")}</dd></div></dl>
+      <p><a class="ui-btn sx-btn-sm" href="/queue?asset=${encodeURIComponent(a.name)}" data-link>Open its findings in the queue</a> <a class="ui-btn ui-btn-ghost sx-btn-sm" href="/risk/blast-radius?q=${encodeURIComponent(a.name)}" data-link>Blast radius</a></p>
+      ${!a.owner && a.suggestion ? `<div class="mx-callout"><strong>Suggested owner: ${escapeHtml(a.suggestion.owner)}</strong> (${Math.round(a.suggestion.confidence * 100)}% pattern match)<p>${escapeHtml(a.suggestion.reasons.join("; "))}</p><button type="button" class="ui-btn sx-btn-sm" id="d-use">Use this owner</button></div>` : ""}
+      <h3 class="mx-h3">Edit</h3>
+      <form id="d-form" class="if-form" novalidate>
+        <label class="if-field"><span>Owner</span><input class="sx-field" name="owner" value="${escapeHtml(a.owner || "")}" autocomplete="off"></label>
+        <label class="if-field"><span>Team</span><input class="sx-field" name="team" value="${escapeHtml(a.team || "")}" autocomplete="off"></label>
+        <label class="if-field"><span>IP address</span><input class="sx-field" name="ip" value="${escapeHtml(a.ip || "")}" placeholder="10.20.30.41 or 2001:db8::1" autocomplete="off"></label>
+        <label class="if-field"><span>MAC address</span><input class="sx-field" name="mac" value="${escapeHtml(a.mac || "")}" placeholder="aa:bb:cc:dd:ee:ff" autocomplete="off"></label>
+        <label class="if-field"><span>Environment</span><select class="sx-field" name="environment">${Object.entries(ENV).map(([v, l]) => `<option value="${v}" ${v === (a.environment || "unknown") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="if-field"><span>Remediation schedule</span><select class="sx-field" name="cadence"><option value="">Domain default</option>${Object.entries(CADENCE).map(([v, l]) => `<option value="${v}" ${v === cad ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <p class="ui-muted if-wide mx-sub">An IP or MAC set here overrides what a scan reported; clear it to fall back to the scan value. A schedule overrides the domain default (see <a href="/remediation-policy" data-link>Remediation Policy</a>); to set one on many assets use <a href="/asset-policy" data-link>Asset Policy</a>.</p>
+        <p class="sx-modal-error if-wide" id="d-err" role="alert" hidden></p>
+        <div class="if-wide mx-drawer-actions"><button type="submit" class="ui-btn">Save changes</button></div></form>
+      <h3 class="mx-h3">Controls recorded on this asset</h3><div id="d-controls"><p class="ui-muted">Loading...</p></div>` });
+    S.drawer = dr;
+    const root = dr.body;
+    root.querySelector("#d-use")?.addEventListener("click", async () => { dr.close(); await useSuggestion(a.name); });
+    root.querySelector("#d-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const f = ev.target; const err = root.querySelector("#d-err");
+      const bad = validateIp(f.ip.value) || validateMac(f.mac.value);
+      if (bad) { err.textContent = bad; err.hidden = false; return; }
+      err.hidden = true;
+      const ok = await saveAsset(a.name, { owner: f.owner.value.trim(), team: f.team.value.trim(), ip: f.ip.value.trim(), mac: f.mac.value.trim(), environment: f.environment.value, cadence: f.cadence.value });
+      if (ok) dr.close();
+    });
+    api.controls(a.name).then((d) => {
+      if (!root.isConnected) return;
+      const list = d.controls || [];
+      root.querySelector("#d-controls").innerHTML = list.length ? `<ul class="mx-list">${list.map((c) => `<li>${escapeHtml(d.classes[c.control_class] || c.control_class)}: ${escapeHtml(c.name)} ${chip(c.state, { tone: c.state === "verified" ? "good" : "neutral" })}</li>`).join("")}</ul>` : `<p class="ui-muted">None recorded. Compensating-control advice for this asset says "unknown" until some are. <a href="/controls" data-link>Record controls</a></p>`;
+    }).catch(() => { if (root.isConnected) root.querySelector("#d-controls").innerHTML = '<p class="ui-muted">Controls could not be loaded.</p>'; });
   }
-  const onAssetsClick = (e) => {
-    const suggestBtn = e.target.closest("[data-apply-suggestion]");
-    if (suggestBtn) {
-      const name = suggestBtn.dataset.applySuggestion;
-      const asset = assets.find((a) => a.name === name);
-      if (!asset || !asset.suggestion) return;
-      api.assetSetOwner(name, { owner: asset.suggestion.owner, team: asset.suggestion.team })
-        .then(() => {
-          flash(`Applied suggested owner for ${name}.`, "success");
-          render(container);
-        })
-        .catch((err) => flash(err.message, "error"));
-      return;
-    }
-    const editBtn = e.target.closest("[data-edit-owner]");
-    if (editBtn) openEditModal(editBtn.dataset.editOwner);
-  };
-  container._assetsClickHandler = onAssetsClick;
-  container.addEventListener("click", onAssetsClick);
 
-  function openEditModal(name) {
-    const asset = assets.find((a) => a.name === name);
-    const body = openModal(`
-        <h2>Edit owner - ${escapeHtml(name)}</h2>
-        <form class="run-form" id="owner-form">
-          <label>Owner
-            <input type="text" name="owner" value="${escapeHtml(asset.owner || "")}">
-          </label>
-          <label>Team
-            <input type="text" name="team" value="${escapeHtml(asset.team || "")}">
-          </label>
-          <label>IP address (IPv4 or IPv6)
-            <input type="text" name="ip" placeholder="e.g. 10.20.30.41 or 2001:db8::1" value="${escapeHtml(asset.ip || "")}">
-          </label>
-          <label>MAC address
-            <input type="text" name="mac" placeholder="e.g. aa:bb:cc:dd:ee:ff" value="${escapeHtml(asset.mac || "")}">
-          </label>
-          <p class="filter-count" style="margin:-4px 0 8px">
-            Overrides whatever a scan finding reported for this asset (or fills it in
-            if none did) - clear either field to fall back to the scan-reported value.
-          </p>
-          <label>Environment
-            <select name="environment">
-              ${Object.keys(ENVIRONMENT_LABELS).map((v) =>
-                `<option value="${v}" ${v === (asset.environment || "unknown") ? "selected" : ""}>${ENVIRONMENT_LABELS[v]}</option>`).join("")}
-            </select>
-          </label>
-          <p class="filter-count" style="margin:-4px 0 8px">
-            Environment drives the remediation policy engine's auto-remediate-without-
-            approval treatment for non-production assets - see Remediation Policy.
-          </p>
-          <label>Remediation schedule override
-            <select name="cadence">
-              <option value="">(none - use domain default)</option>
-              ${Object.keys(CADENCE_LABELS).map((v) =>
-                `<option value="${v}" ${v === ((asset.remediation_schedule || {}).cadence || "") ? "selected" : ""}>${CADENCE_LABELS[v]}</option>`).join("")}
-            </select>
-          </label>
-          <p class="filter-count" style="margin:-4px 0 8px">
-            Overrides this asset's remediation-domain default cadence (see
-            <a href="/remediation-policy" data-link>Remediation Policy</a>) - shown with an
-            "override" badge on /queue. To bulk-set this across many assets at once, see
-            <a href="/asset-policy" data-link>Asset Policy</a>.
-          </p>
-          <button type="submit">Save</button>
-        </form>`);
-    body.querySelector("#owner-form").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      try {
-        await api.assetSetOwner(name, {
-          owner: event.target.owner.value,
-          team: event.target.team.value,
-        });
-        await api.assetSetNetworkInfo(name, {
-          ip: event.target.ip.value,
-          mac: event.target.mac.value,
-        });
-        await api.assetSetEnvironment(name, event.target.environment.value);
-        const cadence = event.target.cadence.value || null;
-        await api.setAssetRemediationSchedule(name, cadence, null);
-        closeModal();
-        flash(`Updated owner/environment/schedule for ${name}.`, "success");
-        render(container);
-      } catch (err) {
-        flash(err.message, "error");
-      }
+  // ---------------------------------------------------------------- CMDB import tab
+  function columnSelect(name, label, headers, selected) {
+    return `<label class="if-field"><span>${label}</span><select class="sx-field" name="${name}"><option value="">(none)</option>${headers.map((h) => `<option value="${escapeHtml(h)}" ${h === selected ? "selected" : ""}>${escapeHtml(h)}</option>`).join("")}</select></label>`;
+  }
+  function importTab() {
+    body().innerHTML = `${callout("Upload a CSV export of your asset details (Excel exports and opens CSV natively). Column names are guessed with a keyword heuristic; adjust them if they are wrong, then check the reconciliation against the real asset list before anything is written.")}
+      <form id="cm-up" class="if-form"><label class="if-field if-wide"><span>CSV file</span><input class="sx-field" type="file" name="file" accept=".csv,text/csv" required></label><div class="if-wide"><button type="submit" class="ui-btn">Preview import</button></div></form><div id="cm-prev" aria-live="polite"></div>`;
+    $("#cm-up").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const file = ev.target.file.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => { S.csv = reader.result; try { renderPreview(await api.cmdbImportPreview(S.csv)); } catch (err) { toast(err.message, { tone: "bad" }); } };
+      reader.readAsText(file);
+    });
+  }
+  function renderPreview(d) {
+    S.preview = d;
+    S.entries = new Map([...d.matched.map((x) => [x.asset_name, { ...x, status: "Matched" }]), ...d.unmatched.map((x) => [x.asset_name, { ...x, status: "Not yet seen" }])]);
+    const rows = [...S.entries.values()];
+    $("#cm-prev").innerHTML = `<form id="cm-map" class="if-form"><h3 class="mx-h3 if-wide">Column mapping</h3>${columnSelect("asset_name", "Asset name column", d.headers, d.column_mapping.asset_name)}${columnSelect("owner", "Owner column", d.headers, d.column_mapping.owner)}${columnSelect("team", "Team column", d.headers, d.column_mapping.team)}<div class="if-wide"><button type="submit" class="ui-btn ui-btn-ghost">Re-preview with this mapping</button></div></form>
+      <div class="sx-kpis mx-kpis"><div class="sx-kpi-cell"><div class="ui-kpi ui-kpi-good"><div class="ui-kpi-label">Matched</div><div class="ui-kpi-value">${d.matched.length}</div></div></div><div class="sx-kpi-cell"><div class="ui-kpi"><div class="ui-kpi-label">Not yet seen</div><div class="ui-kpi-value">${d.unmatched.length}</div></div></div><div class="sx-kpi-cell"><div class="ui-kpi ui-kpi-warn"><div class="ui-kpi-label">Invalid</div><div class="ui-kpi-value">${d.invalid.length}</div></div></div></div>
+      <p class="ui-muted">Matched assets already have findings, so the owner and team apply immediately. Not-yet-seen assets are stored and apply once a finding against them exists. Edit any owner or team below before applying.</p><div id="cm-table"></div><div class="mx-drawer-actions"><button type="button" class="ui-btn" id="cm-apply" ${rows.length ? "" : "disabled"}>Apply import (${rows.length} asset${rows.length === 1 ? "" : "s"})</button></div>`;
+    selectableTable($("#cm-table"), { rows, rowKey: (x) => x.asset_name, caption: "Reconciled CMDB rows", csvName: "quanta-cmdb-preview", rowHeight: 52, maxHeight: 380, virtualAt: 150, columns: [
+      { key: "s", label: "Status", width: 120, csv: (x) => x.status, render: (x) => chip(x.status, { tone: x.status === "Matched" ? "good" : "neutral" }) },
+      { key: "a", label: "Asset", width: 260, csv: (x) => x.asset_name, render: (x) => `<span class="mx-clip">${escapeHtml(x.asset_name)}</span>` },
+      { key: "o", label: "Owner", width: 220, csv: (x) => S.entries.get(x.asset_name).owner, render: (x) => `<input class="sx-field" data-entry="${escapeHtml(x.asset_name)}" data-field="owner" value="${escapeHtml(S.entries.get(x.asset_name).owner || "")}" aria-label="Owner for ${escapeHtml(x.asset_name)}">` },
+      { key: "t", label: "Team", width: 200, csv: (x) => S.entries.get(x.asset_name).team, render: (x) => `<input class="sx-field" data-entry="${escapeHtml(x.asset_name)}" data-field="team" value="${escapeHtml(S.entries.get(x.asset_name).team || "")}" aria-label="Team for ${escapeHtml(x.asset_name)}">` },
+    ] });
+    $("#cm-prev").oninput = (ev) => { const i = ev.target.closest("[data-entry]"); if (i) S.entries.get(i.dataset.entry)[i.dataset.field] = i.value; };
+    $("#cm-map").addEventListener("submit", async (ev) => { ev.preventDefault(); const f = ev.target; try { renderPreview(await api.cmdbImportPreview(S.csv, { asset_name: f.asset_name.value || null, owner: f.owner.value || null, team: f.team.value || null })); } catch (err) { toast(err.message, { tone: "bad" }); } });
+    $("#cm-apply").addEventListener("click", async () => {
+      const entries = [...S.entries.values()].map((x) => ({ asset_name: x.asset_name, owner: x.owner || "", team: x.team || "" }));
+      if (!(await confirmDialog({ title: `Apply owner and team to ${entries.length} asset(s)?`, confirmLabel: "Apply import", body: "<p>Existing owners and teams on these assets are replaced by the values shown.</p>" }))) return;
+      try { const r = await api.cmdbImportApply(entries); toast(`Applied owner and team for ${r.applied} asset(s).`, { tone: "good" }); S.tab = "inventory"; urlNow(); await show(true); } catch (err) { toast(err.message, { tone: "bad" }); }
     });
   }
 
-  let lastCsvText = "";
-
-  function renderPreview(data) {
-    const previewEl = container.querySelector("#cmdb-preview");
-    const rows = [...data.matched, ...data.unmatched];
-    previewEl.innerHTML = `
-      <form class="run-form" id="cmdb-mapping-form">
-        <p><strong>Column mapping</strong> (re-preview after adjusting)</p>
-        ${columnSelect("asset_name", "Asset name column", data.headers, data.column_mapping.asset_name)}
-        ${columnSelect("owner", "Owner column", data.headers, data.column_mapping.owner)}
-        ${columnSelect("team", "Team column", data.headers, data.column_mapping.team)}
-        <button type="submit">Re-preview with this mapping</button>
-      </form>
-
-      <p class="filter-count" style="margin:10px 0">
-        <strong>${data.matched.length}</strong> matched (already have findings - owner/team
-        applies immediately), <strong>${data.unmatched.length}</strong> not yet seen
-        (owner/team stored, applies once a finding against them exists),
-        <strong>${data.invalid.length}</strong> invalid (no asset name found).
-      </p>
-
-      ${rows.length ? `
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead><tr><th>Status</th><th>Asset</th><th>Owner</th><th>Team</th></tr></thead>
-            <tbody id="cmdb-reconciled-body">
-              ${data.matched.map((e) => reconciledRow(e, "Matched")).join("")}
-              ${data.unmatched.map((e) => reconciledRow(e, "Not yet seen")).join("")}
-            </tbody>
-          </table>
-        </div>
-        <button type="button" class="secondary-button" id="cmdb-apply" style="margin-top:10px">
-          Apply Import (${rows.length} asset(s))
-        </button>` : ""}`;
-
-    previewEl.querySelector("#cmdb-mapping-form").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const form = event.target;
-      const mapping = {
-        asset_name: form.asset_name.value || null,
-        owner: form.owner.value || null,
-        team: form.team.value || null,
-      };
-      try {
-        const result = await api.cmdbImportPreview(lastCsvText, mapping);
-        renderPreview(result);
-      } catch (err) {
-        flash(err.message, "error");
-      }
-    });
-
-    const applyBtn = previewEl.querySelector("#cmdb-apply");
-    if (applyBtn) {
-      applyBtn.addEventListener("click", async () => {
-        const entries = [...previewEl.querySelectorAll("[data-reconciled-row]")].map((row) => ({
-          asset_name: row.children[1].textContent,
-          owner: row.querySelector(".reconciled-owner").value,
-          team: row.querySelector(".reconciled-team").value,
-        }));
-        try {
-          const result = await api.cmdbImportApply(entries);
-          flash(`Applied owner/team for ${result.applied} asset(s).`, "success");
-          render(container);
-        } catch (err) {
-          flash(err.message, "error");
-        }
-      });
-    }
+  // ---------------------------------------------------------------- shell
+  const paintTabs = () => { $("#as-tabs").innerHTML = tabBar("Asset inventory sections", TABS.map(([id, label]) => ({ id, label })), S.tab); };
+  async function show(reload = false) {
+    paintTabs();
+    try {
+      if (S.tab === "inventory") { if (reload || !S.assets.length) await load(); if (!alive) return; inventory(); stampAge(container, S.loadedAt); }
+      else importTab();
+    } catch (e) { if (alive) body().innerHTML = emptyState({ title: "This could not be loaded", body: e.message, iconName: "risk" }); }
   }
-
-  container.querySelector("#cmdb-upload-form").addEventListener("submit", (event) => {
-    event.preventDefault();
-    const fileInput = event.target.file;
-    const file = fileInput.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      lastCsvText = reader.result;
-      try {
-        const result = await api.cmdbImportPreview(lastCsvText);
-        renderPreview(result);
-      } catch (err) {
-        flash(err.message, "error");
-      }
-    };
-    reader.readAsText(file);
+  wireTabBar($("#as-tabs"), (id) => { S.tab = id; urlNow(); show(); });
+  container.addEventListener("click", (e) => {
+    const use = e.target.closest("[data-use]"); if (use) { e.stopPropagation(); useSuggestion(use.dataset.use); return; }
+    const tier = e.target.closest("[data-tier]");
+    if (tier) { const set = new Set(S.f.tier.split(",").filter(Boolean)); if (set.has(tier.dataset.tier)) set.delete(tier.dataset.tier); else set.add(tier.dataset.tier); S.f.tier = TIER_ORDER.filter((t) => set.has(t)).join(","); update(); return; }
+    const clr = e.target.closest("[data-clear]"); if (clr) { S.f = clearFacet(S.f, ASSET_SPEC, clr.dataset.clear); update(); return; }
+    if (e.target.closest("[data-clear-all]")) { S.f = parseAssetState(""); update(); return; }
+    const bulk = e.target.closest("[data-bulk]"); if (bulk) runBulk(bulk.dataset.bulk);
+  }, true);
+  const typeQ = debounce((v) => { S.f.q = v; update(); }, 200);
+  container.addEventListener("input", (e) => { if (e.target.id === "q") typeQ(e.target.value); });
+  container.addEventListener("change", (e) => {
+    const id = e.target.id;
+    if (id === "kev") S.f.kev = e.target.checked; else if (["type", "env", "owner", "eol"].includes(id)) S.f[id] = e.target.value; else return;
+    update();
   });
 
+  pageActions([
+    { label: "Assets: show assets with no owner", icon: "assets", run: () => { S.tab = "inventory"; S.f.owner = "unowned"; show().then(() => S.table && update()); } },
+    { label: "Assets: show assets with a KEV finding", icon: "assets", run: () => { S.tab = "inventory"; S.f.kev = true; show().then(() => S.table && update()); } },
+    { label: "Assets: use suggested owners on every suggestion", icon: "assets", run: async () => { S.tab = "inventory"; S.f.owner = "suggested"; await show(); if (S.table) { update(); S.table.setSelected(new Set(view().slice(0, BULK_MAX).map((a) => a.name))); S.selected = S.table.getSelected(); paintBulk(); } } },
+    { label: "Assets: import owners from a CMDB CSV", icon: "assets", run: () => { S.tab = "import"; urlNow(); show(); } },
+  ]);
+  await show(true);
+  autoRefresh(async () => {
+    if (!alive || S.tab !== "inventory" || S.loading || S.busy || document.querySelector(".ui-drawer-root,.sx-modal-root") || Date.now() - S.loadedAt < 20000) return;
+    S.loading = true;
+    try { if (await load() && S.table) { update(false); stampAge(container, S.loadedAt); } } catch { /* next tick */ } finally { S.loading = false; }
+  }, { every: 60000, onMode: (m) => setLiveMode(container, m) });
 }

@@ -1,117 +1,25 @@
-// Certificate Vulnerabilities hub: brings Certificate & TLS Lifecycle Management
-// findings (scan_type "cert-mgmt") up to the same shape as the Infrastructure/
-// Application Vulnerabilities hubs - a total-vulnerabilities KPI, severity/aging
-// charts, top-5 rankings, an AI trend analysis panel, and real page-specific insights
-// content - instead of a bare filtered Remediation Queue table with none of that. Not
-// a separate data source - every count here comes straight from /api/queue, same as
-// every other hub page.
-import { api } from "../api.js";
-import { escapeHtml } from "../dom.js";
-import { countBy, wireChartLinks } from "../charts.js";
-import { findingsTableHtml, wireFindingsTable } from "../findingsTable.js";
-import { buildOwnerTeamMaps } from "../assetLookup.js";
-import { dateRangeHtml, wireDateRange, filterByDateRange, computeRange, dateRangeDisclaimerHtml } from "../dateRange.js";
-import { filterByTenant, tenantBannerHtml } from "../tenant.js";
-import {
-  severityChartBlockHtml, buildTopRankings, topRankingsHtml, wireTopRankings,
-  totalVulnerabilitiesKpiHtml, teamPriorityChartBlockHtml,
-  agingChartBlockHtml, agingByPriorityTableHtml, agingDisclaimerHtml,
-} from "../domainSummary.js";
-import { aiTrendAnalysisFabHtml, wireAiTrendAnalysis } from "../aiTrendAnalysis.js";
-import { makeChartsReorderable } from "../chartLayout.js";
-import { setInsightsContent, insightSectionHtml, insightAlertHtml } from "../insightsPanel.js";
+// Certificate Vulnerabilities hub, rebuilt on the shared findings hub. Certificate and TLS lifecycle findings (scan type cert-mgmt) are grouped by what is wrong with the certificate,
+// read from the finding's title with a disclosed keyword rule (certKind in infraLogic.js); a title that matches nothing is Other, never guessed.
+import { findingsHub } from "../infraKit.js";
+import { certKind } from "../infraLogic.js";
 
 export const title = "Certificate Vulnerabilities";
+const KINDS = ["Expired", "Expiring", "Weak protocol", "Weak crypto", "Trust or chain", "Other"];
+const NOTES = { Expired: "The certificate's validity has ended.", Expiring: "The certificate is close to its end date and needs renewal.", "Weak protocol": "SSL 2/3 or TLS 1.0/1.1 and similar legacy protocol versions.", "Weak crypto": "Weak ciphers, hashes (MD5, SHA-1) or short keys.", "Trust or chain": "Self-signed, untrusted, mismatched hostname or incomplete chain.", Other: "Anything whose title matches none of the rules above." };
 
 export async function render(container) {
-  container.innerHTML = `<div class="empty-state">Loading…</div>`;
-  const [queue, assetsData] = await Promise.all([api.queue(), api.assetsList()]);
-  const { ownerByAssetName, teamByAssetName, environmentByAssetName } = buildOwnerTeamMaps(assetsData.assets);
-
-  const certFindings = filterByTenant(queue.findings).filter((f) => f.scan_type === "cert-mgmt");
-  const kevCount = certFindings.filter((f) => f.kev && f.kev.listed).length;
-  const breachedCount = certFindings.filter((f) => f.sla && f.sla.breached).length;
-  const subgroups = [{ label: "Certificate & TLS Lifecycle Management", findings: certFindings }];
-
-  let dateRange = { preset: "", customFrom: "", customTo: "" };
-  const rankings = buildTopRankings(certFindings, ownerByAssetName, teamByAssetName);
-
-  container.innerHTML = `
-    <p class="subtitle">Certificate &amp; TLS Lifecycle Management findings - expiring/
-    expired certificates, weak protocol versions, and related TLS misconfigurations.
-    Remediation Queue pre-filtered underneath, same data as every other hub page.</p>
-
-    ${tenantBannerHtml()}
-
-    <div class="kpi-grid">
-      ${totalVulnerabilitiesKpiHtml(subgroups)}
-      <div class="kpi-card kpi-danger"><div class="kpi-value">${breachedCount}</div><div class="kpi-label">SLA breached</div></div>
-      <div class="kpi-card kpi-danger"><div class="kpi-value">${kevCount}</div><div class="kpi-label">CISA KEV-listed</div></div>
-    </div>
-
-    <div class="chart-row">
-      ${severityChartBlockHtml(certFindings)}
-      ${teamPriorityChartBlockHtml(certFindings, teamByAssetName)}
-    </div>
-    <p class="filter-count" style="margin:-4px 0 12px">
-      Team/priority breakdown - most assets in this demo dataset have no CMDB-imported
-      owner/team yet (see <a href="/assets" data-link>Asset Inventory</a>).
-    </p>
-
-    <h2 style="margin-top:28px">Open-finding age (30/60/90-day backlog aging)</h2>
-    ${agingDisclaimerHtml()}
-    <div class="chart-row">
-      ${agingChartBlockHtml(certFindings)}
-    </div>
-    <h3 style="margin-top:20px">By priority</h3>
-    ${agingByPriorityTableHtml(certFindings)}
-
-    ${topRankingsHtml("cert-hub", rankings)}
-
-    <h2 style="margin-top:28px">All certificate findings</h2>
-    <div class="filter-bar" id="cert-hub-filters">${dateRangeHtml("cert-hub-daterange", dateRange)}</div>
-    ${dateRangeDisclaimerHtml()}
-    ${findingsTableHtml("cert-hub")}
-    ${aiTrendAnalysisFabHtml("cert-hub")}`;
-
-  function rewireTable() {
-    const filteredFindings = dateRange.preset
-      ? filterByDateRange(certFindings, computeRange(dateRange.preset, dateRange.customFrom, dateRange.customTo), "first_seen")
-      : certFindings;
-    wireFindingsTable(container, filteredFindings, {
-      exportGroupId: "cert-hub",
-      filenameBase: "quanta-certificate-vulnerabilities",
-      ownerByAssetName, teamByAssetName, environmentByAssetName,
-    });
-  }
-
-  wireDateRange(container, "cert-hub-daterange", (range) => { dateRange = range; rewireTable(); });
-  rewireTable();
-  wireTopRankings(container, "cert-hub", rankings);
-  wireChartLinks(container);
-  makeChartsReorderable(container, "certificate-vulnerabilities");
-
-  wireAiTrendAnalysis(container, "cert-hub", "certificate", async () => {
-    const severityData = countBy(certFindings, (f) => f.severity);
-    const priorityData = countBy(certFindings, (f) => f.priority);
-    return {
-      "Total certificate findings": certFindings.length,
-      "SLA breached": breachedCount,
-      "CISA KEV-listed": kevCount,
-      "Severity breakdown": severityData.map((d) => `${d.label}=${d.value}`).join(", "),
-      "Priority breakdown": priorityData.map((d) => `${d.label}=${d.value}`).join(", "),
-    };
-  }, "Certificate & TLS Lifecycle Management");
-
-  const alerts = [];
-  if (breachedCount > 0) {
-    alerts.push(insightAlertHtml(`<strong>${breachedCount}</strong> certificate finding(s) are past their SLA window.`, "danger"));
-  }
-  if (kevCount > 0) {
-    alerts.push(insightAlertHtml(`<strong>${kevCount}</strong> certificate finding(s) are CISA KEV-listed - confirmed actively exploited.`, "warn"));
-  }
-  if (!certFindings.length) {
-    alerts.push(insightAlertHtml("No certificate findings match the current tenant selection.", "info"));
-  }
-  setInsightsContent(insightSectionHtml("On this page", alerts.join("")));
+  return findingsHub(container, {
+    key: "certificates", title: "Certificate vulnerabilities", csvName: "quanta-certificate-vulnerabilities", subName: "What is wrong",
+    sub: "Expiring and expired certificates, weak protocol versions and related TLS misconfigurations. The remediation queue filtered to certificate and TLS lifecycle findings.",
+    subs: KINDS.map((k) => ({ id: k, label: k, note: NOTES[k] })), subOf: (f) => certKind(f.title), select: (all) => all.filter((f) => f.scan_type === "cert-mgmt"),
+    noData: { title: "No certificate findings yet", body: "Certificate findings come from a scanner that checks TLS (Tenable, Qualys, OpenVAS plugins) or a certificate-lifecycle source. Connect one and run a sync.", actionLabel: "Connect a scanner", actionHref: "/connections" },
+    ai: { scope: "certificate", label: "Certificate & TLS Lifecycle Management", stats: ({ all, kpis }) => ({ "Total certificate findings": all.length, "SLA breached": kpis.breached, "CISA KEV-listed": kpis.kev }) },
+    insights: ({ all, kpis, insightAlertHtml }) => {
+      const a = [];
+      const expired = all.filter((f) => certKind(f.title) === "Expired").length;
+      if (expired) a.push(insightAlertHtml(`<strong>${expired}</strong> certificate(s) have already expired.`, "danger"));
+      if (kpis.breached) a.push(insightAlertHtml(`<strong>${kpis.breached}</strong> certificate finding(s) are past their SLA window.`, "warn"));
+      return a;
+    },
+  });
 }
