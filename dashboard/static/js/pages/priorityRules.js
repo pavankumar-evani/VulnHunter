@@ -4,7 +4,7 @@
 import { api } from "../api.js";
 import { toast, onCleanup, debounce, dataAgeBadge, mountDataAge, touchDataAge } from "../ui.js";
 import { tabBar, wireTabBar, pageActions } from "../mxKit.js";
-import { esc, options, problemList } from "../asKit.js";
+import { esc, options, problemList, listen } from "../asKit.js";
 import { savebarHtml, reviewAndSave, historyHtml } from "../studioKit.js";
 import { makeStudio, parseYaml, priorityCards, sampleScore, thresholdSentence, applyModelPreset, impactSummary, breachDelta, changedPaths, TIERS } from "../policyLogic.js";
 import { SEVERITIES } from "../appsecLogic.js";
@@ -106,7 +106,7 @@ export async function render(container) {
   const touched = () => { paintSummary(); refreshImpact(); };
   const edited = () => { touched(); if (S.tab === "try") paintTry(); };
 
-  container.addEventListener("input", debounce((e) => {
+  listen(container, "input", debounce((e) => {
     if (e.target.matches("[data-path]")) {
       const path = e.target.dataset.path.split("."); const raw = e.target.value;
       if (raw === "" || Number.isNaN(Number(raw))) return;
@@ -114,7 +114,7 @@ export async function render(container) {
       e.target.classList.add("dirty"); edited();
     }
   }, 250));
-  container.addEventListener("input", (e) => {
+  listen(container, "input", (e) => {
     if (e.target.id === "y-text") {
       studio.setDraft(e.target.value); const v = studio.validation();
       $("#y-problems").innerHTML = problemList(v); e.target.classList.toggle("invalid", !v.ok); $("#y-count").textContent = `${studio.draft.split(/\r?\n/).length} lines`; touched();
@@ -124,7 +124,7 @@ export async function render(container) {
     if (t.id === "t-epss") { S.trial.epss = t.value; paintTrySoft(); }
   });
   function paintTrySoft() { const keep = document.activeElement && document.activeElement.id; const pos = document.activeElement && document.activeElement.selectionStart; paintTry(); const el = keep && $(`#${keep}`); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* number input */ } } }
-  container.addEventListener("change", (e) => {
+  listen(container, "change", (e) => {
     const t = e.target;
     if (t.matches("[data-toggle]")) { if (!studio.edit(t.dataset.toggle.split("."), t.checked)) toast("That switch is not a plain line in the file. Change it on the YAML tab.", { tone: "warn" }); paintRules(); edited(); }
     if (t.id === "t-sev") { S.trial.severity = t.value; paintTry(); } if (t.id === "t-type") { S.trial.type = t.value; paintTry(); } if (t.id === "t-kev") { S.trial.kev = t.checked; paintTry(); }
@@ -133,7 +133,7 @@ export async function render(container) {
     const saved = await reviewAndSave({ studio, title: "Save the priority rules?", noun: "the priority rules", admin, impact: async () => { const p = S.impactFor === studio.draft && S.impact ? S.impact : await api.previewPriorityRules(studio.draft); return impactHtml(p); }, save: (text) => api.savePriorityRules(text), savedMessage: "Priority rules saved. The live queue and SLA dashboard now reflect them." });
     if (saved) { S.impact = null; touchDataAge($("#pr-age .ui-age"), Date.now()); paintSummary(); paintBody(); }
   }
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const t = e.target;
     const preset = t.closest("[data-preset]");
     if (preset) { studio.setDraft(applyModelPreset(studio.draft, preset.dataset.preset)); toast(preset.dataset.preset === "cvss" ? "Pure CVSS preset applied to the draft. Review it, then save." : "VPR-style preset applied to the draft. Review it, then save.", { tone: "info" }); paintBody(); touched(); return; }

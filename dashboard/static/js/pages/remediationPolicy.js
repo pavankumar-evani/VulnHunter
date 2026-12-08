@@ -5,7 +5,7 @@
 import { api } from "../api.js";
 import { toast, onCleanup, debounce, dataAgeBadge, mountDataAge, touchDataAge } from "../ui.js";
 import { tabBar, wireTabBar, pageActions } from "../mxKit.js";
-import { esc, badge, options, problemList } from "../asKit.js";
+import { esc, badge, options, problemList, listen } from "../asKit.js";
 import { savebarHtml, reviewAndSave, historyHtml } from "../studioKit.js";
 import { makeStudio, parseYaml, policyCards, resolvePolicy, ringsSentence, changeTone, changedPaths, domainsUsingProfile, CHANGE_TYPES, CADENCES } from "../policyLogic.js";
 
@@ -100,10 +100,10 @@ export async function render(container) {
   wireTabBar(container.querySelector(".mx-tabs"), setTab);
   const touched = () => { paintSummary(); refreshImpact(); };
 
-  container.addEventListener("input", (e) => {
+  listen(container, "input", (e) => {
     if (e.target.id === "y-text") { studio.setDraft(e.target.value); const v = studio.validation(); $("#y-problems").innerHTML = problemList(v); e.target.classList.toggle("invalid", !v.ok); $("#y-count").textContent = `${studio.draft.split(/\r?\n/).length} lines`; touched(); }
   });
-  container.addEventListener("change", (e) => {
+  listen(container, "change", (e) => {
     const t = e.target;
     if (t.dataset && t.dataset.edit) {
       const [domain, key] = t.dataset.edit.split("."); const value = t.type === "checkbox" ? t.checked : t.value;
@@ -117,7 +117,7 @@ export async function render(container) {
     const saved = await reviewAndSave({ studio, title: "Save the remediation policy?", noun: "the remediation policy", admin, impact: async () => impactHtml(S.impactFor === studio.draft && S.impact ? S.impact : await api.previewRemediationPolicy(studio.draft)), save: (text) => api.saveRemediationPolicy(text), savedMessage: "Remediation policy saved. The live queue now reflects these cadence, approval and window rules." });
     if (saved) { S.impact = null; touchDataAge($("#rp-age .ui-age"), Date.now()); paintSummary(); paintBody(); }
   }
-  container.addEventListener("click", (e) => {
+  listen(container, "click", (e) => {
     const go = e.target.closest("[data-goto]"); if (go) { setTab(go.dataset.goto); return; }
     const s = e.target.closest("[data-studio]");
     if (s && s.dataset.studio === "revert") { studio.revert(); S.impact = null; paintBody(); paintSummary(); toast("Changes discarded.", { tone: "info" }); }

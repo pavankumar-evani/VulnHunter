@@ -8,7 +8,7 @@ import { api } from "../api.js";
 import { kpiTile, toast, emptyState, onCleanup, dataAgeBadge, mountDataAge, touchDataAge, mountCounters } from "../ui.js";
 import { modal, downloadText } from "../sxKit.js";
 import { selectableTable, pageActions, skeletonPage } from "../mxKit.js";
-import { esc, badge, options, pills, wirePills } from "../asKit.js";
+import { esc, badge, options, pills, wirePills, listen } from "../asKit.js";
 import {
   layoutModel, flowTone, threatOverlay, filterThreats, DECISIONS, needsReason, reductionText, addComponent, updateComponent, removeComponent, addFlow, updateFlow, removeFlow, addZone, removeZone,
   moveComponentToZone, modelProblems, modelSummary, sameModel, parseModelJson, editableModel, assetPatternList, COMPONENT_TYPES, PROTOCOLS, HANDLES, NODE_W, NODE_H, RATING_ORDER, sevRank,
@@ -242,7 +242,7 @@ async function renderModel(container, id) {
     $("#t-el").addEventListener("change", (e) => { S.f.element = e.target.value; paintThreats(); });
   }
 
-  container.addEventListener("click", async (e) => {
+  listen(container, "click", async (e) => {
     const t = e.target;
     const add = t.closest("[data-add]"); if (add) { addDialog(add.dataset.add); return; }
     if (t.closest("#tm-save")) { save(); return; }
@@ -261,7 +261,7 @@ async function renderModel(container, id) {
       if (!text) return; S.model = text; S.sel = null; paintBar(); paintCanvas(); paintInspector();
     }
   });
-  container.addEventListener("change", async (e) => {
+  listen(container, "change", async (e) => {
     const t = e.target;
     if (t.id === "tm-overlay") { S.overlay = t.checked; paintCanvas(); return; }
     const key = t.dataset && t.dataset.review;

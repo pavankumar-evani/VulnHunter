@@ -1,7 +1,7 @@
 // Small markup helpers shared by the rebuilt Application security, DevSecOps and Remediation pages. Every value passed in is escaped here; arguments named `html`
 // are trusted markup. Sits on top of ui.js, sxKit.js and mxKit.js and adds nothing to the global kit.
 import { escapeHtml as esc } from "./dom.js";
-import { chip, tipAttr } from "./ui.js";
+import { chip, tipAttr, onCleanup } from "./ui.js";
 import { collapseDiff } from "./policyLogic.js";
 import { SEVERITIES } from "./appsecLogic.js";
 import { SEVERITY_COLORS } from "./charts.js";
@@ -65,3 +65,9 @@ export function options(list, current, blank = null) {
   return (blank !== null ? `<option value="">${esc(blank)}</option>` : "") + list.map((o) => { const v = typeof o === "object" ? o.value : o; const l = typeof o === "object" ? o.label : o; return `<option value="${esc(v)}"${String(v) === String(current) ? " selected" : ""}>${esc(l)}</option>`; }).join("");
 }
 export { chip };
+
+// The router reuses one container element for every page, so a listener added to it must be removed when the page goes. This does both.
+export function listen(target, type, fn, opts) {
+  target.addEventListener(type, fn, opts);
+  onCleanup(() => target.removeEventListener(type, fn, opts));
+}

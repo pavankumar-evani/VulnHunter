@@ -235,3 +235,9 @@
 .mx-grid .mx-sub { display: block; }
 .as-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .as-matrix .mx-sub { display: block; }
+
+/* plain links inside these pages use the accent colour (the browser's default blue is unreadable on the dark theme) */
+.as-page a:not([class]), .as-page li > a:not(.ui-btn), .as-page td > a:not(.ui-btn), .as-page p > a:not(.ui-btn) { color: var(--brand-accent); }
+.as-page a:not([class]):hover { text-decoration: underline; }
+.as-page a:not([class]):focus-visible { outline: none; box-shadow: var(--ui-focus); border-radius: 3px; }
+.as-page .sx-seg { flex-wrap: wrap; max-width: 100%; }

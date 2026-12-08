@@ -188,7 +188,7 @@ export async function render(container) {
   try { await loadOverview(); } catch (e) { $("#ds-body").innerHTML = `<div class="as-panel">${emptyState({ title: "DevSecOps could not be loaded", body: e.message || "Try again in a moment.", iconName: "risk" })}</div>`; return; }
   api.devsecopsFactory().then((q) => { if (alive) { S.factory = q; paintKpis(); } }).catch(() => {});
   paintKpis(); paintTabs(); await show();
-  autoRefresh(async () => { if (S.busy || document.querySelector(".sx-modal-root,.ui-drawer-root,.mx-popover")) return; try { S.details = {}; await loadOverview(); paintKpis(); if (S.tab === "library" || S.tab === "queue") await show(); } catch { /* the next tick retries */ } }, { every: 60000, onMode: setLive });
+  autoRefresh(async () => { if (S.busy || document.querySelector(".sx-modal-root,.ui-drawer-root,.mx-popover")) return; try { S.details = {}; await loadOverview(); paintKpis(); if (S.tab === "library" || S.tab === "queue") await show(); } catch { /* the next tick retries */ } }, { every: 180000, onMode: setLive });
   pageActions([{ label: "DevSecOps: control library", icon: "scan", run: () => go("library") }, { label: "DevSecOps: code fix queue", icon: "scan", run: () => go("queue") }, { label: "DevSecOps: map a policy to controls", icon: "scan", run: () => go("policy") }]);
   void pct; void meter;
 }

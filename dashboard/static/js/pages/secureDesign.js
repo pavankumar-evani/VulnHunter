@@ -6,7 +6,7 @@ import { api } from "../api.js";
 import { kpiTile, toast, emptyState, onCleanup, debounce, mountCounters } from "../ui.js";
 import { copyText, downloadText } from "../sxKit.js";
 import { pageActions } from "../mxKit.js";
-import { esc, badge, panel } from "../asKit.js";
+import { esc, badge, panel, listen } from "../asKit.js";
 import { wizardSteps, answerCount, stepProgress, cleanAnswers, groupRequirements, requirementsCsv, strideSummary, designFileName } from "../appsecLogic.js";
 
 export const title = "Secure Design";
@@ -91,9 +91,9 @@ export async function render(container) {
     downloadText(designFileName(name, "md"), text, "text/markdown");
   }
 
-  container.addEventListener("input", (e) => { if (e.target.id === "sd-name") { S.name = e.target.value; saveDraft(); } });
-  container.addEventListener("change", (e) => { const q = e.target.dataset && e.target.dataset.q; if (q) { if (e.target.value) S.answers[q] = e.target.value; else delete S.answers[q]; saveDraft(); const dn = $("#sd-body .as-wizard .as-panel-head .ui-muted"); if (dn) dn.textContent = `${answerCount(S.answers)} of ${qs.length} answered`; const fin = $('[data-nav="finish"]'); if (fin) fin.disabled = !answerCount(S.answers); liveCount(); const li = container.querySelectorAll(".as-stepper button"); const prog = stepProgress(steps, S.answers); li.forEach((b, i) => { const sub = b.querySelector(".ui-muted"); if (sub) sub.textContent = `${prog[i].answered} of ${prog[i].total} answered`; b.classList.toggle("done", prog[i].answered === prog[i].total); b.querySelector(".n").textContent = prog[i].answered === prog[i].total ? "✓" : String(i + 1); }); } });
-  container.addEventListener("click", (e) => {
+  listen(container, "input", (e) => { if (e.target.id === "sd-name") { S.name = e.target.value; saveDraft(); } });
+  listen(container, "change", (e) => { const q = e.target.dataset && e.target.dataset.q; if (q) { if (e.target.value) S.answers[q] = e.target.value; else delete S.answers[q]; saveDraft(); const dn = $("#sd-body .as-wizard .as-panel-head .ui-muted"); if (dn) dn.textContent = `${answerCount(S.answers)} of ${qs.length} answered`; const fin = $('[data-nav="finish"]'); if (fin) fin.disabled = !answerCount(S.answers); liveCount(); const li = container.querySelectorAll(".as-stepper button"); const prog = stepProgress(steps, S.answers); li.forEach((b, i) => { const sub = b.querySelector(".ui-muted"); if (sub) sub.textContent = `${prog[i].answered} of ${prog[i].total} answered`; b.classList.toggle("done", prog[i].answered === prog[i].total); b.querySelector(".n").textContent = prog[i].answered === prog[i].total ? "✓" : String(i + 1); }); } });
+  listen(container, "click", (e) => {
     const t = e.target;
     const s = t.closest("[data-step]"); if (s) { S.step = Number(s.dataset.step); S.result = null; paintWizard(); return; }
     const n = t.closest("[data-nav]");

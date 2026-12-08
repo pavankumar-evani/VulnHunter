@@ -86,7 +86,7 @@ export const api = {
   status: () => request("GET", "/api/status"),
   aiAssist: (body) => request("POST", "/api/ai-assist", body),
   aiTrendAnalysis: (body) => request("POST", "/api/ai-trend-analysis", body),
-  reportGenerate: (period) => request("GET", `/api/reports/generate?period=${encodeURIComponent(period)}`),
+  reportGenerate: (period, scope = "all", team = "") => request("GET", `/api/reports/generate?period=${encodeURIComponent(period)}${scope && scope !== "all" ? `&scope=${encodeURIComponent(scope)}` : ""}${team ? `&team=${encodeURIComponent(team)}` : ""}`),
   getReportSchedule: () => request("GET", "/api/report-schedule"),
   saveReportSchedule: (rulesText) => request("POST", "/api/report-schedule", { rules_text: rulesText }),
   getAlertRules: () => request("GET", "/api/alert-rules"),

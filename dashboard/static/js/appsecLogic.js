@@ -457,7 +457,7 @@ export function reportToMarkdown(d, sections = REPORT_SECTIONS.map((s) => s.id))
   if (sections.includes("sla")) out.push("## SLA position", `- Breached: ${d.sla.breached}`, `- At risk: ${d.sla.at_risk}`, `- On track: ${d.sla.on_track}`, "");
   if (sections.includes("threat")) out.push("## Threat intelligence", `- CISA KEV-listed: ${d.kev_count}`, `- High EPSS: ${d.high_epss_count}`, "");
   if (sections.includes("volume")) out.push("## Findings and playbooks", `- Infrastructure findings: ${d.remediation_total}`, `- Code vulnerabilities: ${d.quanta_scan_total}`, `- Playbooks generated: ${d.playbook_count}`, "");
-  if (sections.includes("top")) { out.push("## Top priority findings", "| ID | Priority | Asset | Title |", "|---|---|---|---|"); for (const f of d.top_priority_findings || []) out.push(`| ${f.id} | ${f.priority} | ${f.asset} | ${String(f.title).replace(/\|/g, "/")} |`); out.push(""); }
+  if (sections.includes("top")) { out.push("## Top priority findings", "| ID | Priority | Asset | Title |", "|---|---|---|---|"); for (const f of d.top_priority_findings || []) out.push(`| ${[f.id, f.priority, f.asset, f.title].map((c) => String(c ?? "").replace(/\|/g, "/").replace(/\s+/g, " ")).join(" | ")} |`); out.push(""); }
   return out.join("\n");
 }
 export function reportHistoryPush(history, entry, max = 12) { return [entry, ...history.filter((h) => !(h.period === entry.period && h.template === entry.template && h.at === entry.at))].slice(0, max); }
@@ -491,4 +491,20 @@ export function uniqueSubscriptionId(existing, scope, team, cadence) {
   let id = base; let n = 2;
   while (existing.includes(id)) { id = `${base}-${n}`; n += 1; }
   return id;
+}
+// Flip `enabled:` inside one subscription block, leaving every comment and every other line as it was. Returns null when the id is not found.
+export function setSubscriptionEnabled(text, id, enabled) {
+  const eol = /\r\n/.test(text) ? "\r\n" : "\n";
+  const lines = String(text).split(/\r?\n/);
+  const q = String(id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const start = lines.findIndex((l) => new RegExp(`^\\s*-\\s*id:\\s*["']?${q}["']?\\s*(#.*)?$`).test(l));
+  if (start < 0) return null;
+  const indent = lines[start].match(/^\s*/)[0].length;
+  let end = start + 1;
+  while (end < lines.length && (!lines[end].trim() || lines[end].match(/^\s*/)[0].length > indent)) end += 1;
+  for (let i = start + 1; i < end; i += 1) {
+    if (/^\s+enabled:/.test(lines[i])) { lines[i] = lines[i].replace(/enabled:\s*\S+/, `enabled: ${enabled ? "true" : "false"}`); return lines.join(eol); }
+  }
+  lines.splice(start + 1, 0, `${" ".repeat(indent + 2)}enabled: ${enabled ? "true" : "false"}`);
+  return lines.join(eol);
 }
